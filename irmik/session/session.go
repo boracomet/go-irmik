@@ -43,15 +43,53 @@ func (m *Manager) Close() error {
 }
 
 // Middleware loads the session for each request and saves when dirty.
+//
+// A dirty session is saved right before the response headers are sent, so the
+// Set-Cookie header reaches the client even when the handler writes a body.
+// Changes made after the body has started are still saved to the store, but a
+// new cookie can no longer be sent for them.
 func (m *Manager) Middleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		sess := m.load(c)
 		c.Set(contextKey, sess)
+		c.Writer = &persistWriter{ResponseWriter: c.Writer, sess: sess, c: c}
 		c.Next()
-		if sess != nil && sess.dirty {
-			_ = sess.persist(c)
-		}
+		_ = sess.saveIfDirty(c)
 	}
+}
+
+// persistWriter saves a dirty session before the first byte of the response
+// is written, while headers can still be changed.
+type persistWriter struct {
+	gin.ResponseWriter
+	sess *Session
+	c    *gin.Context
+}
+
+func (w *persistWriter) beforeWrite() {
+	if !w.Written() {
+		_ = w.sess.saveIfDirty(w.c)
+	}
+}
+
+func (w *persistWriter) Write(b []byte) (int, error) {
+	w.beforeWrite()
+	return w.ResponseWriter.Write(b)
+}
+
+func (w *persistWriter) WriteString(s string) (int, error) {
+	w.beforeWrite()
+	return w.ResponseWriter.WriteString(s)
+}
+
+func (w *persistWriter) WriteHeaderNow() {
+	w.beforeWrite()
+	w.ResponseWriter.WriteHeaderNow()
+}
+
+func (w *persistWriter) Flush() {
+	w.beforeWrite()
+	w.ResponseWriter.Flush()
 }
 
 // Get returns the request Session (or nil if middleware not installed).
@@ -231,6 +269,19 @@ func (s *Session) Destroy(c *gin.Context) error {
 		SameSite: sameSiteMode(s.mgr.opts.SameSite),
 	})
 	return nil
+}
+
+func (s *Session) saveIfDirty(c *gin.Context) error {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	dirty := s.dirty
+	s.mu.Unlock()
+	if !dirty {
+		return nil
+	}
+	return s.persist(c)
 }
 
 func (s *Session) persist(c *gin.Context) error {

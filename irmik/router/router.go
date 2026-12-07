@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -345,10 +346,13 @@ func (r *Router) serveStatic(c *gin.Context, rt Route) {
 	}
 	// Fallback: public mirror or live render.
 	if r.opts.PublicDir != "" {
-		cand := filepath.Join(r.opts.PublicDir, strings.TrimPrefix(staticRel(rt, c), "/"))
-		if raw, err := os.ReadFile(cand); err == nil {
-			c.Data(http.StatusOK, "text/html; charset=utf-8", raw)
-			return
+		if cand, ok := safeJoin(r.opts.PublicDir, staticRel(rt, c)); ok {
+			if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+				if raw, err := os.ReadFile(cand); err == nil {
+					c.Data(http.StatusOK, "text/html; charset=utf-8", raw)
+					return
+				}
+			}
 		}
 	}
 	r.serveSSR(c, rt)
@@ -534,21 +538,40 @@ func (r *Router) outFileFor(rt Route, c *gin.Context) string {
 	}
 	rel := staticRel(rt, c)
 	// Prefer path/index.html for directories.
-	candidates := []string{
-		filepath.Join(r.opts.OutDir, strings.TrimPrefix(rel, "/")),
-	}
+	rels := []string{rel}
 	if !strings.HasSuffix(rel, ".html") {
-		candidates = append(candidates,
-			filepath.Join(r.opts.OutDir, strings.TrimPrefix(rel, "/"), "index.html"),
-			filepath.Join(r.opts.OutDir, strings.TrimPrefix(rel, "/")+".html"),
-		)
+		rels = append(rels, rel+"/index.html", rel+".html")
 	}
-	for _, cand := range candidates {
+	for _, cr := range rels {
+		cand, ok := safeJoin(r.opts.OutDir, cr)
+		if !ok {
+			return ""
+		}
 		if st, err := os.Stat(cand); err == nil && !st.IsDir() {
 			return cand
 		}
 	}
 	return ""
+}
+
+// safeJoin resolves the URL path rel under root and reports false when the
+// result would leave root. The request path is attacker-controlled: catch-all
+// routes ([...slug]) match decoded paths such as /docs/../../etc/passwd, and
+// filepath.Join alone would happily resolve them outside root.
+func safeJoin(root, rel string) (string, bool) {
+	if strings.ContainsAny(rel, "\\\x00") {
+		return "", false
+	}
+	cleaned := path.Clean("/" + rel)
+	if cleaned == "/" {
+		return "", false
+	}
+	full := filepath.Join(root, filepath.FromSlash(strings.TrimPrefix(cleaned, "/")))
+	back, err := filepath.Rel(root, full)
+	if err != nil || back == ".." || strings.HasPrefix(back, ".."+string(filepath.Separator)) {
+		return "", false
+	}
+	return full, true
 }
 
 func staticRel(rt Route, c *gin.Context) string {

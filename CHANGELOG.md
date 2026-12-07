@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Security: path traversal in SSG/static routes.** Catch-all routes (`[...slug]`) in `ssg` or `static` mode resolved encoded `..` segments outside `out/` and `public/`, so any readable file could be served. Lookups now stay inside those roots.
+- **Sessions: cookie sent before the body.** A new or changed session was saved after the handler had written the response, so `Set-Cookie` never reached the client. First-time visitors lost their session and the first CSRF-protected form post always failed. The session is now saved right before headers go out.
 - Nested catalog modules `gormx`, `s3x`, and `asynqx` now require `github.com/boracomet/go-irmik v0.2.0` (in-repo `replace` unchanged).
 
 ## v0.2.0 - 2026-08-27
