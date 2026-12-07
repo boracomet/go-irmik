@@ -10,7 +10,7 @@
 
 `app.Engine` is still `*gin.Engine`. Irmik is the application layer (file
 routes, SSR/SSG/ISR, opt-in session/CSRF/RBAC/HTMX admin) so you stop
-reproducing it. JSON-only APIs stay on Gin. The thin core at v0.2.0 is true
+reproducing it. JSON-only APIs stay on Gin. The thin core is true
 because heavy catalog (GORM, S3, OTel, gRPC, asynq) lives in nested modules —
 this is not a megakit.
 
@@ -18,7 +18,7 @@ It is for:
 - Admin and internal tools that need sessions, CSRF, RBAC, and HTMX.
 - Server-rendered sites with file-based routes.
 
-Current release: **[v0.2.0](CHANGELOG.md)**.
+Current release: **[v0.3.0](CHANGELOG.md)** (Go 1.26+).
 
 ## Quick start
 
