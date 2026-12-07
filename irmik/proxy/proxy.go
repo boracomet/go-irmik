@@ -17,7 +17,8 @@ type Options struct {
 	Target string
 	// StripPrefix removes this prefix from the request path before forwarding.
 	StripPrefix string
-	// Director optionally customizes the outgoing request after default rewrite.
+	// Director optionally customizes the outgoing request after the default
+	// rewrite (target URL, Host, X-Forwarded-*).
 	Director func(req *http.Request)
 }
 
@@ -30,20 +31,25 @@ func Handler(opts Options) (gin.HandlerFunc, error) {
 	if err != nil {
 		return nil, fmt.Errorf("proxy: parse target: %w", err)
 	}
-	rp := httputil.NewSingleHostReverseProxy(u)
-	defaultDirector := rp.Director
-	rp.Director = func(req *http.Request) {
-		defaultDirector(req)
-		req.Host = u.Host
-		if opts.StripPrefix != "" {
-			req.URL.Path = strings.TrimPrefix(req.URL.Path, opts.StripPrefix)
-			if req.URL.Path == "" {
-				req.URL.Path = "/"
+	rp := &httputil.ReverseProxy{
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			if opts.StripPrefix != "" {
+				p := strings.TrimPrefix(pr.Out.URL.Path, opts.StripPrefix)
+				if p == "" {
+					p = "/"
+				}
+				pr.Out.URL.Path = p
+				pr.Out.URL.RawPath = ""
 			}
-		}
-		if opts.Director != nil {
-			opts.Director(req)
-		}
+			// SetURL joins the target path and sets the outbound Host to the target.
+			pr.SetURL(u)
+			// X-Forwarded-For carries only the direct client IP; spoofed inbound
+			// X-Forwarded-* headers are dropped by Rewrite.
+			pr.SetXForwarded()
+			if opts.Director != nil {
+				opts.Director(pr.Out)
+			}
+		},
 	}
 	return func(c *gin.Context) {
 		rp.ServeHTTP(c.Writer, c.Request)

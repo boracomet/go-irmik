@@ -7,7 +7,8 @@ Security and dependency release. **Requires Go 1.26 or newer** (was 1.25): `gola
 - **Security: path traversal in SSG/static routes.** Catch-all routes (`[...slug]`) in `ssg` or `static` mode resolved encoded `..` segments outside `out/` and `public/`, so any readable file could be served. Lookups now stay inside those roots.
 - **Sessions: cookie sent before the body.** A new or changed session was saved after the handler had written the response, so `Set-Cookie` never reached the client. First-time visitors lost their session and the first CSRF-protected form post always failed. The session is now saved right before headers go out.
 - **Dependencies:** `golang.org/x/net` v0.60.0 (GO-2026-6603, -6610, -6611, -6612, -6617); `gorilla/websocket` pinned to the upstream fix commit `d67f41855da4` for GO-2026-6278 (no tagged release yet); OpenTelemetry 1.46.0, gRPC 1.83.2, AWS SDK config 1.32.40 in the nested modules; `x/crypto`, `x/sys`, `x/text`, `x/sync` follow.
-- **CI:** Go 1.27.x, and `govulncheck` pinned to v1.10.0 instead of `@latest`, which had started to require a newer Go than CI ran.
+- **CI:** Go 1.26.x (the new minimum; golangci-lint v2.11.3 is built with Go 1.26 and cannot read the 1.27 standard library), and `govulncheck` pinned to v1.10.0 instead of `@latest`, which had started to require a newer Go than CI ran.
+- **`proxy`:** moved from the deprecated `ReverseProxy.Director` to `Rewrite`. `StripPrefix` now applies before the target base path is joined, so targets with a path (`http://up/base`) work. Inbound `X-Forwarded-*` headers are no longer trusted: `X-Forwarded-For` carries only the direct client IP, and `X-Forwarded-Host`/`-Proto` are now set. `Options.Director` still runs last.
 - `irmik new` pins `github.com/boracomet/go-irmik v0.3.0`.
 - Nested catalog modules `gormx`, `s3x`, and `asynqx` now require `github.com/boracomet/go-irmik v0.2.0` (in-repo `replace` unchanged).
 
