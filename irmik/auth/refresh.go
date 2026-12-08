@@ -21,18 +21,35 @@ type RefreshStore interface {
 	Revoked(userID string) bool
 }
 
+// ScopedRevoker is an optional RefreshStore extension. A store whose
+// ScopedRevocation reports true promises that Consume already rejects every
+// token issued before the user's last RevokeUser call. Authenticator.Refresh
+// then skips the Revoked check, so a revoked user who signs in again gets a
+// working refresh token right away instead of being locked out until the
+// revocation window ends. MemoryRefreshStore implements it.
+type ScopedRevoker interface {
+	ScopedRevocation() bool
+}
+
 type memoryRefresh struct {
 	UserID    string
+	Seq       uint64 // store-wide order of Put and RevokeUser calls
 	ExpiresAt time.Time
+}
+
+type memoryRevocation struct {
+	At  time.Time
+	Seq uint64
 }
 
 // MemoryRefreshStore is an in-process RefreshStore with TTL and lazy GC.
 type MemoryRefreshStore struct {
-	mu           sync.Mutex
-	ttl          time.Duration
-	tokens       map[string]memoryRefresh
-	revokedUntil map[string]time.Time
-	lastGC       time.Time
+	mu        sync.Mutex
+	ttl       time.Duration
+	tokens    map[string]memoryRefresh
+	revokedAt map[string]memoryRevocation // last RevokeUser call; kept for ttl
+	seq       uint64
+	lastGC    time.Time
 }
 
 // NewMemoryRefreshStore returns a process-local store. ttl is used for
@@ -42,9 +59,9 @@ func NewMemoryRefreshStore(ttl time.Duration) *MemoryRefreshStore {
 		ttl = 7 * 24 * time.Hour
 	}
 	return &MemoryRefreshStore{
-		ttl:          ttl,
-		tokens:       make(map[string]memoryRefresh),
-		revokedUntil: make(map[string]time.Time),
+		ttl:       ttl,
+		tokens:    make(map[string]memoryRefresh),
+		revokedAt: make(map[string]memoryRevocation),
 	}
 }
 
@@ -53,7 +70,8 @@ func (s *MemoryRefreshStore) Put(id, userID string, expiresAt time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.gcLocked(time.Now())
-	s.tokens[id] = memoryRefresh{UserID: userID, ExpiresAt: expiresAt}
+	s.seq++
+	s.tokens[id] = memoryRefresh{UserID: userID, Seq: s.seq, ExpiresAt: expiresAt}
 	return nil
 }
 
@@ -71,7 +89,9 @@ func (s *MemoryRefreshStore) Consume(id string) (string, bool) {
 	if now.After(rec.ExpiresAt) {
 		return "", false
 	}
-	if until, revoked := s.revokedUntil[rec.UserID]; revoked && now.Before(until) {
+	// Only tokens issued before the revocation are invalid; a token from a
+	// later login is not.
+	if rv, revoked := s.revokedAt[rec.UserID]; revoked && rec.Seq < rv.Seq {
 		return "", false
 	}
 	return rec.UserID, true
@@ -83,7 +103,8 @@ func (s *MemoryRefreshStore) RevokeUser(userID string) {
 	defer s.mu.Unlock()
 	now := time.Now()
 	s.gcLocked(now)
-	s.revokedUntil[userID] = now.Add(s.ttl)
+	s.seq++
+	s.revokedAt[userID] = memoryRevocation{At: now, Seq: s.seq}
 	for id, rec := range s.tokens {
 		if rec.UserID == userID {
 			delete(s.tokens, id)
@@ -91,15 +112,21 @@ func (s *MemoryRefreshStore) RevokeUser(userID string) {
 	}
 }
 
-// Revoked implements RefreshStore.
+// Revoked implements RefreshStore. It reports whether RevokeUser was called
+// for userID within the store's ttl. Tokens issued after that call are still
+// valid; see ScopedRevocation.
 func (s *MemoryRefreshStore) Revoked(userID string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now()
 	s.gcLocked(now)
-	until, ok := s.revokedUntil[userID]
-	return ok && now.Before(until)
+	rv, ok := s.revokedAt[userID]
+	return ok && now.Before(rv.At.Add(s.ttl))
 }
+
+// ScopedRevocation implements ScopedRevoker: Consume rejects only tokens
+// issued before the user's last RevokeUser call.
+func (s *MemoryRefreshStore) ScopedRevocation() bool { return true }
 
 func (s *MemoryRefreshStore) gcLocked(now time.Time) {
 	if !s.lastGC.IsZero() && now.Sub(s.lastGC) < time.Minute && len(s.tokens) < 1024 {
@@ -111,9 +138,9 @@ func (s *MemoryRefreshStore) gcLocked(now time.Time) {
 			delete(s.tokens, id)
 		}
 	}
-	for uid, until := range s.revokedUntil {
-		if !now.Before(until) {
-			delete(s.revokedUntil, uid)
+	for uid, rv := range s.revokedAt {
+		if !now.Before(rv.At.Add(s.ttl)) {
+			delete(s.revokedAt, uid)
 		}
 	}
 }

@@ -374,7 +374,9 @@ func (r *Router) serveISR(c *gin.Context, rt Route) {
 		r.serveSSR(c, rt)
 		return
 	}
-	key := cache.Key(http.MethodGet, c.Request.URL.Path, r.opts.Locale)
+	// The query is part of the key: loaders may read it (?page=2), and a
+	// path-only key would serve one query's page for every other query.
+	key := cache.PageKey(http.MethodGet, c.Request.URL.Path, c.Request.URL.RawQuery, r.opts.Locale)
 	ctx := c.Request.Context()
 	entry, err := r.opts.Cache.Get(ctx, key)
 	switch {

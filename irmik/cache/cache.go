@@ -48,6 +48,9 @@ type Options struct {
 	TTL      time.Duration
 	DiskDir  string
 	RedisURL string
+	// MaxEntries caps the memory and disk stores (default DefaultMaxEntries).
+	// Redis evicts by TTL and its own maxmemory policy instead.
+	MaxEntries int
 }
 
 // DriverFunc constructs a Store from Options.
@@ -75,9 +78,9 @@ func Register(name string, fn DriverFunc) {
 func New(opts Options) (Store, error) {
 	switch d := strings.ToLower(strings.TrimSpace(opts.Driver)); d {
 	case "", "memory":
-		return NewMemory(), nil
+		return NewMemoryWithLimit(opts.MaxEntries), nil
 	case "disk":
-		return NewDisk(opts.DiskDir)
+		return NewDiskWithLimit(opts.DiskDir, opts.MaxEntries)
 	default:
 		driversMu.RLock()
 		fn, ok := drivers[d]

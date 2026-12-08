@@ -189,6 +189,50 @@ func TestISRRevalidateRunsLoader(t *testing.T) {
 	t.Fatal("ISR revalidate did not re-run the loader")
 }
 
+func TestISRKeyIncludesQuery(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "page.html"), []byte(`page={{.Data.page}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "_meta.yaml"), []byte("mode: isr\nrevalidate: 1h\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	eng, err := render.New(render.Options{AppDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, err := router.New(router.Options{
+		AppDir: dir, Locale: "en", Cache: cache.NewMemory(), Renderer: eng,
+		Loaders: map[string]router.Loader{
+			"/": func(c *gin.Context) (any, error) {
+				return map[string]any{"page": c.Query("page")}, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := gin.New()
+	rt.Mount(e)
+
+	get := func(target string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		e.ServeHTTP(w, httptest.NewRequest(http.MethodGet, target, nil))
+		return w
+	}
+	if w := get("/?page=1"); w.Body.String() != "page=1" {
+		t.Fatalf("page 1: %q", w.Body.String())
+	}
+	w := get("/?page=2")
+	if w.Body.String() != "page=2" || w.Header().Get("X-Cache") != "MISS" {
+		t.Fatalf("page 2 served from page 1's entry: body=%q X-Cache=%q", w.Body.String(), w.Header().Get("X-Cache"))
+	}
+	if w := get("/?page=1"); w.Body.String() != "page=1" || w.Header().Get("X-Cache") != "HIT" {
+		t.Fatalf("page 1 again: body=%q X-Cache=%q", w.Body.String(), w.Header().Get("X-Cache"))
+	}
+}
+
 func TestSSRRenderErrorIsGeneric(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	dir := t.TempDir()

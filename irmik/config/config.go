@@ -50,6 +50,8 @@ type CacheConfig struct {
 	TTL      time.Duration `yaml:"ttl"`
 	DiskDir  string        `yaml:"diskDir"`
 	RedisURL string        `yaml:"redisURL"`
+	// MaxEntries caps the memory and disk stores; 0 means cache.DefaultMaxEntries.
+	MaxEntries int `yaml:"maxEntries"`
 }
 
 type BuildConfig struct {

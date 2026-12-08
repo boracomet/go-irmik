@@ -79,6 +79,51 @@ func TestRefreshTokenRotates(t *testing.T) {
 	}
 }
 
+func TestRevokeUserAllowsLaterLogin(t *testing.T) {
+	a := auth.New(auth.Config{JWTSecret: "test-secret-at-least-32-chars-long!!", JWTIssuer: "irmik-test"})
+	u := auth.User{ID: "u1"}
+	old, err := a.IssueTokenPair(u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.RevokeUser(u.ID)
+	if _, err := a.Refresh(old.RefreshToken, u); err == nil {
+		t.Fatal("token issued before RevokeUser was accepted")
+	}
+	// The user signs in again right after being revoked: the new token must work,
+	// and so must the one it rotates into.
+	fresh, err := a.IssueTokenPair(u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := a.Refresh(fresh.RefreshToken, u)
+	if err != nil {
+		t.Fatalf("token issued after RevokeUser was rejected: %v", err)
+	}
+	if _, err := a.Refresh(next.RefreshToken, u); err != nil {
+		t.Fatalf("rotated token after RevokeUser was rejected: %v", err)
+	}
+}
+
+// coarseStore has no ScopedRevoker: Refresh must keep the old blanket check.
+type coarseStore struct{ *auth.MemoryRefreshStore }
+
+func (coarseStore) ScopedRevocation() bool { return false }
+
+func TestRevokeUserCoarseStoreStillBlocks(t *testing.T) {
+	store := coarseStore{auth.NewMemoryRefreshStore(time.Hour)}
+	a := auth.New(auth.Config{JWTSecret: "test-secret-at-least-32-chars-long!!", JWTIssuer: "irmik-test", RefreshStore: store})
+	u := auth.User{ID: "u1"}
+	a.RevokeUser(u.ID)
+	fresh, err := a.IssueTokenPair(u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Refresh(fresh.RefreshToken, u); err == nil {
+		t.Fatal("store without scoped revocation should keep blocking during the window")
+	}
+}
+
 func TestStubOAuth(t *testing.T) {
 	p := &auth.StubProvider{ProviderName: "github-stub"}
 	url := p.AuthCodeURL("xyz")
