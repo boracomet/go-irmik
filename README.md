@@ -18,7 +18,7 @@ It is for:
 - Admin and internal tools that need sessions, CSRF, RBAC, and HTMX.
 - Server-rendered sites with file-based routes.
 
-Current release: **[v0.3.0](CHANGELOG.md)** (Go 1.26+).
+Current release: **[v0.3.1](CHANGELOG.md)** (Go 1.26+).
 
 ## Quick start
 
