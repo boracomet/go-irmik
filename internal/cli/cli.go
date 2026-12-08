@@ -171,10 +171,11 @@ func cmdCache() *cobra.Command {
 				return err
 			}
 			store, err := cache.New(cache.Options{
-				Driver:   cfg.Cache.Driver,
-				TTL:      cfg.Cache.TTL,
-				DiskDir:  cfg.Cache.DiskDir,
-				RedisURL: cfg.Cache.RedisURL,
+				Driver:     cfg.Cache.Driver,
+				TTL:        cfg.Cache.TTL,
+				DiskDir:    cfg.Cache.DiskDir,
+				RedisURL:   cfg.Cache.RedisURL,
+				MaxEntries: cfg.Cache.MaxEntries,
 			})
 			if err != nil {
 				return err

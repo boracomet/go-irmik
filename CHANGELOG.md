@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **`auth`: revoking a user no longer locks them out.** `RevokeUser` made `Refresh` reject the user for the whole revocation window (7 days by default), including refresh tokens from a new login. Revocation now applies only to tokens issued before it. Custom `RefreshStore`s keep the old blanket check unless they implement the new optional `ScopedRevoker` interface.
+- **ISR: the query string is part of the cache key.** `/blog?page=2` used to be served the cached page of `/blog?page=1`. Keys now come from `cache.PageKey`, with parameters sorted. A request without a query keeps the old key, so entries seeded by `irmik build` still hit.
+- **Cache: memory and disk stores are bounded.** Both hold at most `cache.DefaultMaxEntries` (10,000) entries, configurable through `cache.maxEntries` / `cache.Options.MaxEntries`. When full, expired entries go first, then the least recently used (memory) or oldest written (disk) ones. Before this, expired entries were removed only when read again.
 - Nested catalog modules `gormx`, `s3x`, and `asynqx` now require `github.com/boracomet/go-irmik v0.3.0` (in-repo `replace` unchanged), so consumers outside this repo get the v0.3.0 security fixes.
 
 ## v0.3.0 - 2026-12-08

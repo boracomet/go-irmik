@@ -118,13 +118,21 @@ func (a *Authenticator) Refresh(token string, user User) (TokenPair, error) {
 		return TokenPair{}, ErrInvalidToken
 	}
 	userID, ok := a.store.Consume(claims.ID)
-	if !ok || userID != claims.Subject || a.store.Revoked(claims.Subject) || user.ID != claims.Subject {
+	if !ok || userID != claims.Subject || user.ID != claims.Subject {
+		return TokenPair{}, ErrInvalidToken
+	}
+	// Stores that scope revocation to earlier tokens have already rejected a
+	// revoked token in Consume. For other stores keep the coarse check, which
+	// blocks the user until the store's revocation window ends.
+	if sr, scoped := a.store.(ScopedRevoker); (!scoped || !sr.ScopedRevocation()) && a.store.Revoked(claims.Subject) {
 		return TokenPair{}, ErrInvalidToken
 	}
 	return a.IssueTokenPair(user)
 }
 
-// RevokeUser invalidates outstanding refresh tokens for a user in RefreshStore.
+// RevokeUser invalidates the user's outstanding refresh tokens. With a store
+// that implements ScopedRevoker (the default one does), tokens from a later
+// login keep working.
 func (a *Authenticator) RevokeUser(userID string) {
 	a.store.RevokeUser(userID)
 }

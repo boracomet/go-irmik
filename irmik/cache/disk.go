@@ -8,14 +8,19 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/boracomet/go-irmik/irmik/fsutil"
 )
 
 type diskStore struct {
-	dir string
-	mu  sync.Mutex
+	dir   string
+	max   int
+	mu    sync.Mutex
+	count int // entry files on disk, kept in step by Set/Delete/Clear
 }
 
 type diskEntry struct {
@@ -25,15 +30,85 @@ type diskEntry struct {
 	StaleAt     int64  `json:"staleAt"`
 }
 
-// NewDisk returns a filesystem-backed Store under dir (default .irmik/cache).
+// NewDisk returns a filesystem-backed Store under dir (default .irmik/cache)
+// holding at most DefaultMaxEntries.
 func NewDisk(dir string) (Store, error) {
+	return NewDiskWithLimit(dir, DefaultMaxEntries)
+}
+
+// NewDiskWithLimit is NewDisk with an entry cap. When a Set would go over it,
+// expired entries are removed first, then the oldest-written ones, down to 90%
+// of the cap. maxEntries <= 0 means DefaultMaxEntries.
+func NewDiskWithLimit(dir string, maxEntries int) (Store, error) {
 	if dir == "" {
 		dir = ".irmik/cache"
+	}
+	if maxEntries <= 0 {
+		maxEntries = DefaultMaxEntries
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, fmt.Errorf("cache disk mkdir: %w", err)
 	}
-	return &diskStore{dir: dir}, nil
+	s := &diskStore{dir: dir, max: maxEntries}
+	files, err := s.entryFiles()
+	if err != nil {
+		return nil, fmt.Errorf("cache disk read: %w", err)
+	}
+	s.count = len(files)
+	return s, nil
+}
+
+// entryFiles lists the store's entry files (not temp files or directories).
+func (s *diskStore) entryFiles() ([]os.DirEntry, error) {
+	all, err := os.ReadDir(s.dir)
+	if err != nil {
+		return nil, err
+	}
+	out := all[:0]
+	for _, e := range all {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".json") {
+			out = append(out, e)
+		}
+	}
+	return out, nil
+}
+
+// pruneLocked brings the store down to 90% of max: expired entries first,
+// then the oldest by modification time.
+func (s *diskStore) pruneLocked() {
+	files, err := s.entryFiles()
+	if err != nil {
+		return
+	}
+	type fileAge struct {
+		name string
+		mod  time.Time
+	}
+	live := make([]fileAge, 0, len(files))
+	for _, f := range files {
+		p := filepath.Join(s.dir, f.Name())
+		if data, err := os.ReadFile(p); err == nil {
+			var de diskEntry
+			if json.Unmarshal(data, &de) == nil && entryFromDisk(de).Expired() {
+				_ = os.Remove(p)
+				continue
+			}
+		}
+		info, err := f.Info()
+		if err != nil {
+			continue
+		}
+		live = append(live, fileAge{name: f.Name(), mod: info.ModTime()})
+	}
+	target := s.max * 9 / 10
+	if len(live) > target {
+		sort.Slice(live, func(i, j int) bool { return live[i].mod.Before(live[j].mod) })
+		for _, f := range live[:len(live)-target] {
+			_ = os.Remove(filepath.Join(s.dir, f.name))
+		}
+		live = live[len(live)-target:]
+	}
+	s.count = len(live)
 }
 
 func (s *diskStore) path(key string) string {
@@ -65,7 +140,9 @@ func (s *diskStore) Get(_ context.Context, key string) (Entry, error) {
 	}
 	e := entryFromDisk(de)
 	if e.Expired() {
-		_ = os.Remove(s.path(key))
+		if os.Remove(s.path(key)) == nil {
+			s.count--
+		}
 		return Entry{}, ErrMiss
 	}
 	return e, nil
@@ -80,17 +157,31 @@ func (s *diskStore) Set(_ context.Context, key string, entry Entry) error {
 	if err != nil {
 		return err
 	}
+	_, statErr := os.Stat(s.path(key))
+	isNew := os.IsNotExist(statErr)
+	if isNew && s.count >= s.max {
+		s.pruneLocked()
+	}
 	tmp := s.path(key) + ".tmp"
 	if err := os.WriteFile(tmp, data, 0o644); err != nil {
 		return err
 	}
-	return os.Rename(tmp, s.path(key))
+	if err := os.Rename(tmp, s.path(key)); err != nil {
+		return err
+	}
+	if isNew {
+		s.count++
+	}
+	return nil
 }
 
 func (s *diskStore) Delete(_ context.Context, key string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	err := os.Remove(s.path(key))
+	if err == nil {
+		s.count--
+	}
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
@@ -110,6 +201,7 @@ func (s *diskStore) Clear(_ context.Context) error {
 		}
 		_ = os.Remove(filepath.Join(s.dir, e.Name()))
 	}
+	s.count = 0
 	return nil
 }
 
