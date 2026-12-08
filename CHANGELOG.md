@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Nested catalog modules `gormx`, `s3x`, and `asynqx` now require `github.com/boracomet/go-irmik v0.3.0` (in-repo `replace` unchanged), so consumers outside this repo get the v0.3.0 security fixes.
+
 ## v0.3.0 - 2026-12-08
 
 Security and dependency release. **Requires Go 1.26 or newer** (was 1.25): `golang.org/x/net` v0.60.0, which fixes five advisories, needs it.

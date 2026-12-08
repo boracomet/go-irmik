@@ -3,7 +3,7 @@ module github.com/boracomet/go-irmik/irmik/db/gormx
 go 1.26.0
 
 require (
-	github.com/boracomet/go-irmik v0.2.0
+	github.com/boracomet/go-irmik v0.3.0
 	gorm.io/driver/mysql v1.6.0
 	gorm.io/driver/postgres v1.6.2
 	gorm.io/gorm v1.31.2
