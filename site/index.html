@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Irmik, the application layer for Gin</title>
+<meta name="description" content="Irmik adds file routes, SSR, SSG and ISR, sessions, CSRF, RBAC and an HTMX admin to Gin. app.Engine is still your *gin.Engine.">
+<link rel="canonical" href="https://goirmik.org/">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://goirmik.org/">
+<meta property="og:title" content="Keep Gin. Stop rebuilding the application layer.">
+<meta property="og:description" content="File routes, SSR, SSG and ISR, sessions, CSRF, RBAC and an HTMX admin on top of Gin.">
+<meta property="og:image" content="https://goirmik.org/img/og.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#ecdfce" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1c1412" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="img/icon.png" type="image/png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;600&family=Gabarito:wght@600;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<div class="hero">
+  <header class="wrap">
+    <a class="brand" href="/"><img src="img/icon.png" alt="" width="40" height="40">Irmik</a>
+    <nav aria-label="Main">
+      <a href="#routes">Routes</a>
+      <a href="#rendering">Rendering</a>
+      <a href="#packages">Packages</a>
+      <a href="https://github.com/boracomet/go-irmik/tree/main/docs">Docs</a>
+      <a class="gh" href="https://github.com/boracomet/go-irmik">GitHub</a>
+    </nav>
+  </header>
+  <div class="wrap top">
+    <div class="pitch">
+      <h1>Keep Gin. Stop rebuilding the application layer.</h1>
+      <p class="lede">Irmik gives a Gin app file-based routes, three ways to render a page, and the login, CSRF, roles and admin screens you write for every project. <code>app.Engine</code> is still your <code>*gin.Engine</code>.</p>
+      <div class="cmd"><code id="install">go install github.com/<wbr>boracomet/<wbr>go-irmik/<wbr>cmd/<wbr>irmik@latest</code><button type="button" data-copy="install">Copy</button></div>
+      <p class="fine">Go 1.26 or newer. MIT licensed.</p>
+    </div>
+    <img class="cat" src="img/irmik-1024.webp" srcset="img/irmik-640.webp 640w, img/irmik-1024.webp 1024w" sizes="(max-width: 860px) 86vw, 580px" width="1024" height="1536" alt="A blue-eyed cat holds a ball of blue yarn whose strands form a network. One end of the yarn runs off the picture." fetchpriority="high">
+  </div>
+</div>
+
+<main id="main">
+<section id="routes" class="routes">
+  <svg class="yarn" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path d="M100 0C100 62 0 34 0 100"/><path class="ply" d="M100 0C100 62 0 34 0 100"/></svg>
+  <div class="wrap">
+    <h2>A folder is a route</h2>
+    <p class="lede">Put a <code>page.html</code> in <code>app/</code> and it has a URL. Layouts nest from the outside in. A <code>_meta.yaml</code> next to the page says how to render it.</p>
+    <ul class="tree">
+      <li><code>app/page.html</code><code class="url">/</code><span>Rendered on every visit</span></li>
+      <li><code>app/about/<wbr>page.html</code><code class="url">/about</code><span>Written to a file by <code>irmik build</code></span></li>
+      <li><code>app/blog/[slug]/<wbr>page.html</code><code class="url">/blog/:slug</code><span>Cached, refreshed every 10 minutes</span></li>
+      <li><code>app/docs/[...path]/<wbr>page.html</code><code class="url">/docs/*path</code><span>Takes the rest of the path</span></li>
+      <li><code>app/(shop)/cart/<wbr>page.html</code><code class="url">/cart</code><span>Parentheses group files and add nothing to the URL</span></li>
+      <li><code>app/not-found.html</code><code class="url">404</code><span>Your own page for everything else</span></li>
+    </ul>
+  </div>
+</section>
+
+<section id="rendering" class="render">
+  <div class="wrap">
+    <h2>Choose per page when Go does the work</h2>
+    <p class="lede">A filled bead means Go runs your loader and template. A ring means the visitor gets a finished page.</p>
+    <div class="modes" role="table" aria-label="What happens in each render mode">
+      <div role="row" class="head"><span role="columnheader">Mode</span><span role="columnheader">irmik build</span><span role="columnheader">First visit</span><span role="columnheader">Next visits</span><span role="columnheader">After the refresh time</span></div>
+      <div role="row"><b role="rowheader">SSR</b><span role="cell" class="none"><small aria-hidden="true">irmik build</small>Not built</span><span role="cell" class="go"><small aria-hidden="true">First visit</small>Renders</span><span role="cell" class="go"><small aria-hidden="true">Next visits</small>Renders</span><span role="cell" class="go"><small aria-hidden="true">After the refresh time</small>Renders</span></div>
+      <div role="row"><b role="rowheader">SSG</b><span role="cell" class="go"><small aria-hidden="true">irmik build</small>Renders to a file</span><span role="cell"><small aria-hidden="true">First visit</small>File</span><span role="cell"><small aria-hidden="true">Next visits</small>File</span><span role="cell"><small aria-hidden="true">After the refresh time</small>File, until the next build</span></div>
+      <div role="row"><b role="rowheader">ISR</b><span role="cell" class="go"><small aria-hidden="true">irmik build</small>Renders and fills the cache</span><span role="cell"><small aria-hidden="true">First visit</small>Cache</span><span role="cell"><small aria-hidden="true">Next visits</small>Cache</span><span role="cell" class="go"><small aria-hidden="true">After the refresh time</small>Old copy at once, new one in the background</span></div>
+    </div>
+    <p class="fine">With the in-memory cache, ISR renders on the first visit instead, because the build runs in its own process. Disk and Redis caches keep the copy. For the parts that need a browser, <code>{{ island "Cart" }}</code> mounts a React component and leaves the rest of the page as plain HTML.</p>
+  </div>
+</section>
+
+<section class="code">
+  <div class="wrap">
+    <h2>Your handlers don't move</h2>
+    <p class="lede">Existing routes and middleware go on <code>app.Engine</code>, as before. A loader is a function that returns data for one page.</p>
+    <div class="files">
+      <figure>
+        <figcaption>main.go</figcaption>
+<pre tabindex="0"><code>app, err := irmik.New(cfg)
+<b>if</b> err != <b>nil</b> {
+    log.Fatal(err)
+}
+
+<i>// Still Gin. Your handlers and middleware keep working.</i>
+app.Engine.GET(<em>"/api/posts"</em>, listPosts)
+
+err = app.MountPages(irmik.MountOptions{
+    Loaders: <b>map</b>[<b>string</b>]router.Loader{
+        <em>"/blog/:slug"</em>: irmik.AdaptLoader(post),
+    },
+})
+
+<b>func</b> post(c *irmik.Context) (<b>any</b>, <b>error</b>) {
+    p, err := store.BySlug(c.Request.Context(), c.Param(<em>"slug"</em>))
+    <b>if</b> errors.Is(err, sql.ErrNoRows) {
+        <b>return nil</b>, router.ErrNotFound <i>// renders app/not-found.html</i>
+    }
+    <b>return</b> p, err
+}</code></pre>
+      </figure>
+      <div>
+        <figure>
+          <figcaption>app/blog/[slug]/page.html</figcaption>
+<pre tabindex="0"><code>&lt;article&gt;
+  &lt;h1&gt;<b>{{ .Data.Title }}</b>&lt;/h1&gt;
+  <b>{{ island</b> <em>"LikeButton"</em> <b>(dict</b> <em>"slug"</em> <b>.Params.slug) }}</b>
+&lt;/article&gt;</code></pre>
+        </figure>
+        <figure>
+          <figcaption>app/blog/[slug]/_meta.yaml</figcaption>
+<pre tabindex="0"><code>mode: <em>isr</em>
+revalidate: <em>10m</em></code></pre>
+        </figure>
+        <figure>
+          <figcaption>The second request</figcaption>
+<pre tabindex="0"><code><i>$</i> curl -I localhost:8080/blog/hello
+HTTP/1.1 200 OK
+Etag: W/"9e6a753aacf22c30"
+X-Cache: <b>HIT</b></code></pre>
+        </figure>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="packages" class="packs">
+  <div class="wrap">
+    <h2>Import what the project needs</h2>
+    <p class="lede">Each part is its own package. <code>session</code>, <code>auth</code> and <code>content</code> come with the core. The rest is linked only when you import it.</p>
+    <div class="groups" id="groups">
+      <div><h3>Accounts</h3><ul>
+        <li><a href="https://pkg.go.dev/github.com/boracomet/go-irmik/irmik/session">session</a> in memory or Redis</li>
+        <li><a href="https://pkg.go.dev/github.com/boracomet/go-irmik/irmik/auth">auth</a> passwords, JWT with refresh, OAuth</li>
+        <li><a href="https://pkg.go.dev/github.com/boracomet/go-irmik/irmik/csrf">csrf</a> tokens or an origin check</li>
+        <li><a href="https://pkg.go.dev/github.com/boracomet/go-irmik/irmik/rbac">rbac</a> roles and permissions</li>
+        <li><a href="https://pkg.go.dev/github.com/boracomet/go-irmik/irmik/audit">audit</a> who did what</li></ul></div>
+      <div><h3>Admin screens</h3><ul>
+        <li><a href="https://pkg.go.dev/github.com/boracomet/go-irmik/irmik/admin">admin</a> lists, forms and deletes</li>
+        <li><a href="https://pkg.go.dev/github.com/boracomet/go-irmik/irmik/htmx">htmx</a> partial responses</li>
+        <li><a href="https://pkg.go.dev/github.com/boracomet/go-irmik/irmik/paginate">paginate</a> safe sorting and pages</li>
+        <li><a href="https://pkg.go.dev/github.com/boracomet/go-irmik/irmik/validate">validate</a> form and JSON input</li>
+        <li><a href="https://pkg.go.dev/github.com/boracomet/go-irmik/irmik/openapi">openapi</a> spec and Swagger UI</li></ul></div>
+      <div><h3>Data and files</h3><ul>
+        <li><a href="https://pkg.go.dev/github.com/boracomet/go-irmik/irmik/db">db</a> SQLite, Postgres, MySQL</li>
+        <li><a href="https://pkg.go.dev/github.com/boracomet/go-irmik/irmik/migrate">migrate</a> up, down, status</li>
+        <li><a href="https://pkg.go.dev/github.com/boracomet/go-irmik/irmik/content">content</a> Markdown collections</li>
+        <li><a href="https://pkg.go.dev/github.com/boracomet/go-irmik/irmik/upload">upload</a> checked by content</li>
+        <li><a href="https://pkg.go.dev/github.com/boracomet/go-irmik/irmik/imagex">imagex</a> resized WebP and srcset</li></ul></div>
+      <div><h3>Live and background</h3><ul>
+        <li><a href="https://pkg.go.dev/github.com/boracomet/go-irmik/irmik/sse">sse</a> event streams</li>
+        <li><a href="https://pkg.go.dev/github.com/boracomet/go-irmik/irmik/ws">ws</a> WebSocket hub with rooms</li>
+        <li><a href="https://pkg.go.dev/github.com/boracomet/go-irmik/irmik/queue">queue</a> jobs, now or later</li>
+        <li><a href="https://pkg.go.dev/github.com/boracomet/go-irmik/irmik/scheduler">scheduler</a> cron with time zones</li>
+        <li><a href="https://pkg.go.dev/github.com/boracomet/go-irmik/irmik/mail">mail</a> SMTP, text and HTML</li></ul></div>
+    </div>
+    <h3 class="apart">Five heavy ones stay outside</h3>
+    <p>They are separate modules. <code>go get github.com/boracomet/go-irmik</code> doesn't download them.</p>
+    <ul class="beads">
+      <li><b>GORM</b><code>irmik/db/gormx</code></li>
+      <li><b>S3</b><code>irmik/storage/s3x</code></li>
+      <li><b>OpenTelemetry</b><code>irmik/observe/otelx</code></li>
+      <li><b>gRPC</b><code>irmik/grpcx</code></li>
+      <li><b>asynq</b><code>irmik/queue/asynqx</code></li>
+    </ul>
+  </div>
+</section>
+
+<section class="safe">
+  <div class="wrap">
+    <h2>The usual holes are closed</h2>
+    <ul>
+      <li><b>No weak secret in production.</b> An app that uses auth won't start with an empty, short or demo JWT secret.</li>
+      <li><b>A refresh token can't act as an access token.</b> Each token says what it is, and the middleware checks.</li>
+      <li><b>Uploads are judged by their bytes.</b> HTML labelled <code>image/png</code> is rejected.</li>
+      <li><b>Deleted users lose their session.</b> Once your lookup no longer returns the user, the next request gets a 401, even with a valid cookie.</li>
+      <li><b>Login attempts are limited.</b> The generated admin counts IPv6 clients per /64 network, so changing address doesn't help.</li>
+      <li><b>Security headers are on.</b> Cookies are <code>Secure</code> and HSTS is set outside development.</li>
+    </ul>
+  </div>
+</section>
+
+<section class="start">
+  <div class="wrap">
+    <div>
+      <h2>From empty folder to admin login</h2>
+      <ol class="steps">
+        <li><code>irmik new shop --admin</code><span>Creates a project with pages, a layout and an <code>/admin</code> behind a login.</span></li>
+        <li><code>irmik dev</code><span>Runs it. Templates reload in the browser, Go changes restart the app.</span></li>
+        <li><code>irmik build</code><span>Writes static pages, <code>sitemap.xml</code> and <code>robots.txt</code> to <code>out/</code>.</span></li>
+        <li><code>irmik start</code><span>Runs the app in production mode.</span></li>
+      </ol>
+    </div>
+    <div class="fit">
+      <h3>Good fit</h3>
+      <p>Admin panels and internal tools. Sites with pages that search engines should read. Teams that already write Gin.</p>
+      <h3>Stay with plain Gin</h3>
+      <p>If you only serve JSON. Irmik isn't a CMS or an ORM either. The <a href="https://github.com/boracomet/go-irmik/blob/main/docs/compare.md">comparison</a> covers Echo, Buffalo, Fiber and StatiGo.</p>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <p><strong>Irmik</strong> is the Turkish word for semolina. MIT licensed.</p>
+    <nav aria-label="Footer">
+      <a href="https://github.com/boracomet/go-irmik">GitHub</a>
+      <a href="https://github.com/boracomet/go-irmik/tree/main/docs">Docs</a>
+      <a href="https://github.com/boracomet/go-irmik/tree/main/examples">Examples</a>
+      <a href="https://pkg.go.dev/github.com/boracomet/go-irmik">API reference</a>
+      <a href="https://github.com/boracomet/go-irmik/blob/main/CHANGELOG.md">Changelog</a>
+      <a href="https://github.com/boracomet/go-irmik/blob/main/SECURITY.md">Report a vulnerability</a>
+    </nav>
+  </div>
+</footer>
+
+<script>
+for (const b of document.querySelectorAll("[data-copy]")) {
+  b.addEventListener("click", async () => {
+    const src = document.getElementById(b.dataset.copy);
+    try {
+      await navigator.clipboard.writeText(src.textContent);
+      b.textContent = "Copied";
+    } catch {
+      getSelection().selectAllChildren(src);
+      b.textContent = "Selected";
+    }
+    setTimeout(() => { b.textContent = "Copy"; }, 2000);
+  });
+}
+</script>
+</body>
+</html>

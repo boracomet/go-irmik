@@ -5,18 +5,21 @@ Irmik is a Gin meta-framework. The public SDK lives under `irmik/`; CLI and buil
 ## Request path (SSR / ISR)
 
 1. Gin matches a file-based route from `app/` discovery.
-2. Optional **loader** returns view data (`MountOptions.Loaders`).
+2. Optional **loader** returns view data (`MountOptions.Loaders`). `router.ErrNotFound` ends the request with a 404 and `app/not-found.html`.
 3. **render.Engine** compiles `page.html` and each **layout.html** once (Clone of shared partials so `{{define}}`/`{{block}}` stay per-page), then wraps the layout chain (root → leaf). Disk edits are visible after `Reload`.
 4. Template helpers: `tmplfunc` (`dict`, `slugify`, …) + **island** FuncMap (`island`, `islandRuntime`).
 5. **ISR:** look up `cache.Key("GET", path, locale)` (HEAD shares the GET key); on HIT/STALE serve body with weak `ETag` and `X-Cache`; revalidate in background when stale using the same loader path as the request; on MISS render and `Set`.
 6. **Development only:** `devtools` injects the overlay script into HTML and serves `/_irmik/dev/*` (badge, errors, live reload).
+7. When no route matches, a file of that name in `public/` or `out/` is served from the site root (`/robots.txt`, `/favicon.ico`).
 
 ## Build path (SSG / ISR seed)
 
+`irmik build` runs your own `main.go` with `IRMIK_EXPORT=1`. `App.Run` then calls `App.Export` and returns instead of listening, so pages are built with your loaders and template functions. Use `App.Exporting()` to skip setup a build does not need.
+
 1. Optional Vite `npm run build` for islands → `public/islands`.
 2. Discover routes; skip pure SSR.
-3. Expand dynamic segments via `Paths` or **content collections** (`ContentPaths`).
-4. Write `out/**/index.html`, seed ISR cache entries.
+3. Expand dynamic segments via `MountOptions.Paths` or **content collections** (`ContentPaths`).
+4. Write `out/**/index.html`, seed ISR cache entries (disk and Redis; a memory cache ends with the build process).
 5. Emit `sitemap.xml` + `robots.txt` through `irmik/seo`.
 
 ## Layer diagram

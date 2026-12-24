@@ -1,0 +1,5 @@
+.env
+.irmik/
+out/
+data/
+node_modules/

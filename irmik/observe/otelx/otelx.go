@@ -16,11 +16,11 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
-	semconv "go.opentelemetry.io/otel/semconv/v1.24.0"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -41,10 +41,9 @@ func Setup(ctx context.Context, opts Options) (func(context.Context) error, erro
 	}
 	res, err := resource.Merge(
 		resource.Default(),
-		resource.NewWithAttributes(
-			semconv.SchemaURL,
-			semconv.ServiceName(opts.Service),
-		),
+		// Schemaless: a pinned schema version conflicts with the SDK's own as
+		// soon as the SDK moves to a newer one, and Merge then fails.
+		resource.NewSchemaless(attribute.String("service.name", opts.Service)),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("otelx: resource: %w", err)

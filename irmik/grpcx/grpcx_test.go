@@ -2,6 +2,7 @@ package grpcx
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -16,8 +17,7 @@ func TestServerHealth(t *testing.T) {
 		EnableHealth: true,
 	})
 	// Bind first to get port via manual listen path: use ListenAndServe with short ctx.
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	// Replace addr with ephemeral by listening ourselves through ListenAndServe race:
 	// Start in background; Addr may still be :0 until listen — use fixed free approach.
@@ -55,7 +55,10 @@ func TestServerHealth(t *testing.T) {
 	}
 	lisCancel()
 	select {
-	case <-errCh:
+	case err := <-errCh:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("ListenAndServe = %v, want context.Canceled", err)
+		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("shutdown timeout")
 	}

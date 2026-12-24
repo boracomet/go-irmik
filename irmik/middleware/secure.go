@@ -1,9 +1,11 @@
 package middleware
 
 import (
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -136,7 +138,8 @@ func SecureHeadersWithHSTS(maxAgeSeconds int) SecureHeadersConfig {
 }
 
 // NoStore is a small helper used by rate-limit error responses.
-func writeTooManyRequests(c *gin.Context) {
+func writeTooManyRequests(c *gin.Context, wait time.Duration) {
+	c.Header("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
 	c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{
 		"error": "rate limit exceeded",
 	})

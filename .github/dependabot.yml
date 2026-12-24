@@ -1,10 +1,32 @@
 version: 2
 updates:
   - package-ecosystem: gomod
-    directory: /
+    directories:
+      - /
+      - /irmik/db/gormx
+      - /irmik/grpcx
+      - /irmik/observe/otelx
+      - /irmik/queue/asynqx
+      - /irmik/storage/s3x
     schedule:
       interval: weekly
+    groups:
+      go:
+        patterns: ["*"]
+        update-types: [minor, patch]
+  - package-ecosystem: npm
+    directories:
+      - /examples/blog
+      - /templates/scaffold
+    schedule:
+      interval: monthly
+    groups:
+      islands:
+        patterns: ["*"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]

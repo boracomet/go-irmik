@@ -17,6 +17,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -33,7 +35,8 @@ type Job struct {
 	At time.Time
 }
 
-// Handler processes a job. Returning an error may trigger retry depending on backend.
+// Handler processes a job. asynq retries a job whose handler returns an error;
+// Memory logs the error and moves on.
 type Handler func(ctx context.Context, job Job) error
 
 // Queue enqueues jobs and runs workers.
@@ -99,7 +102,8 @@ func New(opts Options) (Queue, error) {
 	}
 }
 
-// Memory is a buffered in-process queue.
+// Memory is a buffered in-process queue. Jobs that have not run yet are lost
+// when the process stops. Call Run from several goroutines for concurrency.
 type Memory struct {
 	ch     chan Job
 	quit   chan struct{}
@@ -117,7 +121,8 @@ func NewMemory(buffer int) *Memory {
 }
 
 // Enqueue adds a job. Delayed jobs (Job.At in the future) sleep in a goroutine
-// before entering the channel.
+// before entering the channel; ctx does not cancel them, so a job enqueued from
+// a request still runs after the response is sent.
 func (m *Memory) Enqueue(ctx context.Context, job Job) error {
 	m.mu.Lock()
 	if m.closed {
@@ -128,25 +133,23 @@ func (m *Memory) Enqueue(ctx context.Context, job Job) error {
 		delay := time.Until(job.At)
 		m.wg.Add(1)
 		m.mu.Unlock()
-		go m.enqueueDelayed(ctx, job, delay)
+		go m.enqueueDelayed(job, delay)
 		return nil
 	}
 	m.mu.Unlock()
 	return m.send(ctx, job)
 }
 
-func (m *Memory) enqueueDelayed(ctx context.Context, job Job, delay time.Duration) {
+func (m *Memory) enqueueDelayed(job Job, delay time.Duration) {
 	defer m.wg.Done()
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
 	select {
-	case <-ctx.Done():
-		return
 	case <-m.quit:
 		return
 	case <-timer.C:
 	}
-	_ = m.send(ctx, job)
+	_ = m.send(context.Background(), job) // fails only when the queue closes
 }
 
 func (m *Memory) send(ctx context.Context, job Job) error {
@@ -175,13 +178,22 @@ func (m *Memory) Run(ctx context.Context, h Handler) error {
 			if !ok {
 				return nil
 			}
-			if err := h(ctx, job); err != nil {
-				// In-memory: surface error to caller via return only if ctx cancelled mid-run.
-				// Keep processing; handlers should log/retry themselves for now.
-				_ = err
+			if err := handle(ctx, h, job); err != nil {
+				slog.Error("queue: job failed", "job", job.Name, "err", err)
 			}
 		}
 	}
+}
+
+// handle turns a handler panic into an error, so that one bad job does not end
+// the process.
+func handle(ctx context.Context, h Handler, job Job) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("panic: %v\n%s", p, debug.Stack())
+		}
+	}()
+	return h(ctx, job)
 }
 
 // Close stops accepting jobs and waits for delayed enqueue goroutines.

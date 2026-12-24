@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"html/template"
 	"log/slog"
+	"maps"
+	"net"
 	"net/http"
 	"os"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -44,9 +47,10 @@ type App struct {
 	// Devtools is the development overlay (nil outside development).
 	Devtools *devtools.Dev
 
+	paths         func(router.Route) ([]map[string]string, error)
 	ready         atomic.Bool
 	readyChecks   *health.Registry
-	srv           *http.Server
+	srv           atomic.Pointer[http.Server]
 	secureHeaders atomic.Pointer[middleware.SecureHeadersConfig]
 }
 
@@ -57,13 +61,21 @@ type MountOptions struct {
 	Funcs template.FuncMap
 	// SkipIslands disables automatic island.FromConfig wiring.
 	SkipIslands bool
+	// Paths lists the parameter sets of a dynamic route for the build, for
+	// example {{"slug": "a"}, {"slug": "b"}} for /blog/:slug. Nil expands routes
+	// from the Markdown collections in Content.Dir.
+	Paths func(rt router.Route) ([]map[string]string, error)
 }
 
 // New constructs an App from cfg: Gin engine, default middleware, health
 // routes, cache store, and an empty plugin registry.
 func New(cfg config.Config) (*App, error) {
-	if !cfg.IsDev() && weakSecret(cfg.Auth.JWTSecret) {
-		return nil, errors.New("irmik: auth.jwtSecret must be at least 32 characters and not a demo value outside development")
+	if exporting() {
+		// A build renders pages and exits. It signs nothing, so CI does not need
+		// the production secret.
+		cfg.App.Env = "production"
+	} else if !cfg.IsDev() && cfg.Auth.JWTSecret != "" && weakSecret(cfg.Auth.JWTSecret) {
+		return nil, errWeakSecret
 	}
 	if cfg.IsDev() {
 		gin.SetMode(gin.DebugMode)
@@ -137,6 +149,8 @@ func New(cfg config.Config) (*App, error) {
 }
 
 const minJWTSecretLen = 32
+
+var errWeakSecret = errors.New("irmik: auth.jwtSecret must be at least 32 characters and not a demo value outside development")
 
 func weakSecret(secret string) bool {
 	s := strings.TrimSpace(secret)
@@ -237,6 +251,7 @@ func (a *App) EnableSessions() error {
 // EnableAuth constructs an auth.Authenticator from cfg.Auth.
 // Refresh tokens use a process-local MemoryRefreshStore by default (not multi-replica).
 // Does not mount middleware; call Auth.InjectSessionUser / MiddlewareJWT as needed.
+// Outside development, Run then refuses to start without a strong auth.jwtSecret.
 func (a *App) EnableAuth() *auth.Authenticator {
 	if a.Auth != nil {
 		return a.Auth
@@ -253,34 +268,29 @@ func (a *App) EnableAuth() *auth.Authenticator {
 // MountPages creates the renderer (if needed), discovers app/ routes, and binds Gin handlers.
 func (a *App) MountPages(opts MountOptions) error {
 	cfg := a.Config
+	a.paths = opts.Paths
 
 	funcs := tmplfunc.Map()
-	for k, v := range opts.Funcs {
-		funcs[k] = v
-	}
+	maps.Copy(funcs, opts.Funcs)
 
 	var islandMgr *island.Manager
 	if !opts.SkipIslands && cfg.Islands.Enabled {
-		mgr, err := island.FromConfig(cfg.Islands, cfg.IsDev())
+		iopts := island.OptionsFromConfig(cfg.Islands, cfg.IsDev())
+		iopts.AllowMissingManifest = true
+		mgr, err := island.New(iopts)
 		if err != nil {
-			// Soft-fail when the Vite manifest is missing (before first islands build).
-			mgr, err = island.New(island.Options{
-				Enabled:   true,
-				Dev:       true,
-				DevServer: cfg.Islands.DevServer,
-				Dir:       cfg.Islands.Dir,
-				OutDir:    cfg.Islands.OutDir,
-			})
+			return fmt.Errorf("irmik: islands: %w", err)
 		}
-		if err == nil && mgr != nil {
-			islandMgr = mgr
-			a.Islands = mgr
-			for k, v := range mgr.FuncMap() {
-				if k == "island" {
-					continue // wired via SetIslandFunc below
-				}
-				funcs[k] = v
+		if !cfg.IsDev() && mgr.Manifest() == nil && dirExists(cfg.Islands.Dir) {
+			slog.Error("irmik: islands are not built, so they will not hydrate; run `npm run build`", "outDir", cfg.Islands.OutDir)
+		}
+		islandMgr = mgr
+		a.Islands = mgr
+		for k, v := range mgr.FuncMap() {
+			if k == "island" {
+				continue // wired via SetIslandFunc below
 			}
+			funcs[k] = v
 		}
 	}
 
@@ -299,15 +309,12 @@ func (a *App) MountPages(opts MountOptions) error {
 	}
 
 	if islandMgr != nil {
-		mgr := islandMgr
-		a.Renderer.SetIslandFunc(func(name string, props any) (template.HTML, error) {
-			return mgr.Render(name, props)
-		})
+		a.Renderer.SetIslandFunc(islandMgr.Render)
 	}
 
 	// Serve built island assets at /islands/* (public/ is mounted by the router).
 	if cfg.Islands.OutDir != "" {
-		if st, err := os.Stat(cfg.Islands.OutDir); err == nil && st.IsDir() {
+		if dirExists(cfg.Islands.OutDir) {
 			a.Engine.Static("/islands", cfg.Islands.OutDir)
 		}
 	}
@@ -316,9 +323,13 @@ func (a *App) MountPages(opts MountOptions) error {
 	if locale == "" {
 		locale = "en"
 	}
+	outDir := cfg.Build.OutDir
+	if cfg.IsDev() {
+		outDir = "" // pages of an earlier build would hide the current templates
+	}
 	rt, err := router.New(router.Options{
 		AppDir:    cfg.Build.AppDir,
-		OutDir:    cfg.Build.OutDir,
+		OutDir:    outDir,
 		PublicDir: cfg.Build.PublicDir,
 		Locale:    locale,
 		Cache:     a.Cache,
@@ -333,8 +344,14 @@ func (a *App) MountPages(opts MountOptions) error {
 	return nil
 }
 
-// RemountPages reloads templates and rediscovers routes in memory.
-// Gin handlers are not re-bound (duplicate registration); new routes need a process restart.
+func dirExists(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && st.IsDir()
+}
+
+// RemountPages reloads templates and rediscovers routes in memory. Changed
+// metadata and layouts of mounted routes apply at once. Gin cannot add routes
+// while serving, so a new page needs a restart; `irmik dev` does that for you.
 func (a *App) RemountPages() error {
 	if a.Renderer != nil {
 		if err := a.Renderer.Reload(); err != nil {
@@ -380,42 +397,34 @@ func (a *App) Use(p plugin.Plugin) error {
 // Run listens on cfg.Server address until ctx is cancelled (or SIGINT/SIGTERM),
 // then shuts down gracefully using Server.ShutdownTimeout.
 // Plugin hooks: before_start → after_start → (serve) → before_stop → after_stop.
+// after_start and /ready wait until the port is bound; /ready turns off as soon
+// as shutdown begins, so a load balancer stops sending traffic.
+//
+// In development it also watches app/ and templates/ and reloads them. When
+// started by `irmik build` it exports the pages (see Export) and returns.
 func (a *App) Run(ctx context.Context) error {
+	if exporting() {
+		return a.runExport(ctx)
+	}
+	if a.Auth != nil && !a.Config.IsDev() && weakSecret(a.Config.Auth.JWTSecret) {
+		return errWeakSecret
+	}
 	pc := plugin.NewContext(ctx)
 	if err := a.Plugins.Run(plugin.HookBeforeStart, pc); err != nil {
 		return fmt.Errorf("irmik: before_start: %w", err)
 	}
 
-	a.srv = &http.Server{
-		Addr:         a.Config.Addr(),
-		Handler:      a.Engine,
-		ReadTimeout:  a.Config.Server.ReadTimeout,
-		WriteTimeout: a.Config.Server.WriteTimeout,
-		IdleTimeout:  a.Config.Server.IdleTimeout,
-	}
-
 	runCtx, stop := lifecycle.Signals(ctx)
 	defer stop()
 
-	a.ready.Store(true)
-	if err := a.Plugins.Run(plugin.HookAfterStart, plugin.NewContext(runCtx)); err != nil {
-		slog.Error("irmik: after_start", "err", err)
-	}
-
-	err := lifecycle.Serve(runCtx, a.srv, a.Config.Server.ShutdownTimeout)
+	err := a.serve(runCtx)
 
 	a.ready.Store(false)
-	stopPC := plugin.NewContext(context.Background())
+	stopPC := plugin.NewContext(context.WithoutCancel(ctx))
 	if err := a.Plugins.Run(plugin.HookBeforeStop, stopPC); err != nil {
 		slog.Error("irmik: before_stop", "err", err)
 	}
-
-	if a.Cache != nil {
-		_ = a.Cache.Close()
-	}
-	if a.Sessions != nil {
-		_ = a.Sessions.Close()
-	}
+	a.closeStores()
 	if err := a.Plugins.Run(plugin.HookAfterStop, stopPC); err != nil {
 		slog.Error("irmik: after_stop", "err", err)
 	}
@@ -426,6 +435,57 @@ func (a *App) Run(ctx context.Context) error {
 	return nil
 }
 
+// headerTimeout bounds reading the request headers even when ReadTimeout is
+// off, as it is for apps that stream. Without it idle half-open requests
+// (Slowloris) can use up all connections.
+const headerTimeout = 10 * time.Second
+
+func (a *App) serve(ctx context.Context) error {
+	sc := a.Config.Server
+	srv := &http.Server{
+		Addr:              a.Config.Addr(),
+		Handler:           a.Engine,
+		ReadTimeout:       sc.ReadTimeout,
+		ReadHeaderTimeout: headerTimeout,
+		WriteTimeout:      sc.WriteTimeout,
+		IdleTimeout:       sc.IdleTimeout,
+	}
+	if sc.ReadTimeout > 0 {
+		srv.ReadHeaderTimeout = min(headerTimeout, sc.ReadTimeout)
+	}
+	a.srv.Store(srv)
+
+	var lc net.ListenConfig
+	ln, err := lc.Listen(ctx, "tcp", srv.Addr)
+	if err != nil {
+		return err
+	}
+
+	slog.Info("irmik: listening", "url", "http://"+ln.Addr().String(), "env", a.Config.App.Env)
+	a.ready.Store(true)
+	defer context.AfterFunc(ctx, func() { a.ready.Store(false) })()
+	if err := a.Plugins.Run(plugin.HookAfterStart, plugin.NewContext(ctx)); err != nil {
+		slog.Error("irmik: after_start", "err", err)
+	}
+	if a.Config.IsDev() && a.Router != nil {
+		go a.watchTemplates(ctx)
+	}
+	return lifecycle.ServeListener(ctx, srv, ln, sc.ShutdownTimeout)
+}
+
+func (a *App) closeStores() {
+	if a.Cache != nil {
+		if err := a.Cache.Close(); err != nil {
+			slog.Error("irmik: close cache", "err", err)
+		}
+	}
+	if a.Sessions != nil {
+		if err := a.Sessions.Close(); err != nil {
+			slog.Error("irmik: close sessions", "err", err)
+		}
+	}
+}
+
 // AdaptLoader converts an Irmik Context loader into a router.Loader.
 func AdaptLoader(fn func(*Context) (any, error)) router.Loader {
 	return func(c *gin.Context) (any, error) {
@@ -433,9 +493,9 @@ func AdaptLoader(fn func(*Context) (any, error)) router.Loader {
 	}
 }
 
-// HTTPServer returns the underlying http.Server after Run has started it.
+// HTTPServer returns the underlying http.Server after Run has started it, or nil.
 func (a *App) HTTPServer() *http.Server {
-	return a.srv
+	return a.srv.Load()
 }
 
 func devSnapshot(a *App) devtools.Snapshot {

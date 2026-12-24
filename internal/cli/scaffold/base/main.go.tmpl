@@ -1,0 +1,49 @@
+package main
+
+import (
+	"context"
+	"log"
+	"time"
+
+	"github.com/boracomet/go-irmik/irmik"
+	"github.com/boracomet/go-irmik/irmik/config"
+	"github.com/boracomet/go-irmik/irmik/router"
+)
+
+func main() {
+	if err := run(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run() error {
+	cfg, err := config.Load("irmik.yaml")
+	if err != nil {
+		return err
+	}
+	app, err := irmik.New(cfg)
+	if err != nil {
+		return err
+	}
+	/*admin*/
+	// Every app/**/page.html is a route. A loader gives its template .Data.
+	err = app.MountPages(irmik.MountOptions{
+		Loaders: map[string]router.Loader{
+			"/": irmik.AdaptLoader(home),
+		},
+	})
+	if err != nil {
+		return err
+	}
+
+	// app.Engine is a plain *gin.Engine: add JSON routes and middleware here.
+
+	return app.Run(context.Background())
+}
+
+func home(_ *irmik.Context) (any, error) {
+	return map[string]any{
+		"Name": "__NAME__",
+		"Now":  time.Now().Format(time.TimeOnly),
+	}, nil
+}

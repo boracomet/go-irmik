@@ -82,8 +82,8 @@ func HashPassword(password string, opts PasswordOptions) (string, error) {
 // CheckPassword verifies password against an encoded hash from HashPassword
 // (or a raw bcrypt hash without prefix for convenience).
 func CheckPassword(encoded, password string) error {
-	if strings.HasPrefix(encoded, "bcrypt$") {
-		return bcrypt.CompareHashAndPassword([]byte(strings.TrimPrefix(encoded, "bcrypt$")), []byte(password))
+	if after, ok := strings.CutPrefix(encoded, "bcrypt$"); ok {
+		return bcrypt.CompareHashAndPassword([]byte(after), []byte(password))
 	}
 	if strings.HasPrefix(encoded, "$2a$") || strings.HasPrefix(encoded, "$2b$") || strings.HasPrefix(encoded, "$2y$") {
 		return bcrypt.CompareHashAndPassword([]byte(encoded), []byte(password))
@@ -97,7 +97,7 @@ func CheckPassword(encoded, password string) error {
 func checkArgon2id(encoded, password string) error {
 	// argon2id$v=19$m=65536,t=1,p=4$salt$hash
 	parts := strings.Split(encoded, "$")
-	if len(parts) != 5 {
+	if len(parts) != 5 || parts[1] != "v=19" {
 		return ErrInvalidCredentials
 	}
 	var memory uint32
@@ -112,6 +112,11 @@ func checkArgon2id(encoded, password string) error {
 	}
 	want, err := base64.RawStdEncoding.DecodeString(parts[4])
 	if err != nil {
+		return ErrInvalidCredentials
+	}
+	// argon2.IDKey panics on zero time or threads, and an empty stored hash would
+	// compare equal to an empty result for every password.
+	if timeCost == 0 || threads == 0 || len(want) < 4 {
 		return ErrInvalidCredentials
 	}
 	got := argon2.IDKey([]byte(password), salt, timeCost, memory, threads, uint32(len(want)))

@@ -1,0 +1,111 @@
+package main
+
+import (
+	"crypto/rand"
+	"embed"
+	"errors"
+	"html/template"
+	"log"
+	"net/http"
+	"os"
+
+	"github.com/gin-gonic/gin"
+
+	"github.com/boracomet/go-irmik/irmik"
+	"github.com/boracomet/go-irmik/irmik/auth"
+	"github.com/boracomet/go-irmik/irmik/csrf"
+	"github.com/boracomet/go-irmik/irmik/forms"
+	"github.com/boracomet/go-irmik/irmik/middleware"
+)
+
+//go:embed admin/*.html
+var adminFS embed.FS
+
+var adminPages = template.Must(template.ParseFS(adminFS, "admin/*.html"))
+
+const adminID = "admin"
+
+// mountAdmin adds /admin behind a session login with CSRF protection and a
+// login rate limit. There is one user, "admin", whose password comes from
+// ADMIN_PASSWORD. Replace check and the lookup below with your user table.
+func mountAdmin(app *irmik.App) error {
+	if app.Exporting() {
+		return nil // `irmik build` renders app/ only and needs no credentials
+	}
+	password := os.Getenv("ADMIN_PASSWORD")
+	if password == "" {
+		if !app.Config.IsDev() {
+			return errors.New("set ADMIN_PASSWORD")
+		}
+		password = rand.Text()
+		log.Printf("admin password for this run: %s (set ADMIN_PASSWORD to keep one)", password)
+	}
+	hash, err := auth.HashPasswordDefault(password)
+	if err != nil {
+		return err
+	}
+	check := func(user, password string) bool {
+		// Verify the hash first, so an unknown user takes as long as a known one.
+		ok := auth.CheckPassword(hash, password) == nil
+		return ok && user == adminID
+	}
+
+	app.EnableSecureDefaults()
+	if err := app.EnableSessions(); err != nil {
+		return err
+	}
+	a := app.EnableAuth()
+
+	g := app.Engine.Group("/admin",
+		a.InjectSessionUser(func(id string) (*auth.User, error) {
+			if id != adminID {
+				return nil, nil
+			}
+			return &auth.User{ID: id, Name: "Admin"}, nil
+		}),
+		csrf.Middleware(csrf.Options{}),
+	)
+
+	g.GET("/login", func(c *gin.Context) { adminPage(c, http.StatusOK, "login.html", nil) })
+	g.POST("/login", middleware.LoginRateLimit(), func(c *gin.Context) {
+		if !check(c.PostForm("user"), c.PostForm("password")) {
+			adminPage(c, http.StatusUnauthorized, "login.html", gin.H{"Error": "Wrong user or password."})
+			return
+		}
+		if err := a.LoginSession(c, auth.User{ID: adminID}); err != nil {
+			_ = c.AbortWithError(http.StatusInternalServerError, err)
+			return
+		}
+		c.Redirect(http.StatusSeeOther, "/admin")
+	})
+	g.POST("/logout", func(c *gin.Context) {
+		if err := a.LogoutSession(c); err != nil {
+			_ = c.AbortWithError(http.StatusInternalServerError, err)
+			return
+		}
+		c.Redirect(http.StatusSeeOther, "/admin/login")
+	})
+
+	private := g.Group("", func(c *gin.Context) {
+		if _, ok := auth.UserFrom(c); !ok {
+			c.Redirect(http.StatusSeeOther, "/admin/login")
+			c.Abort()
+		}
+	})
+	private.GET("", func(c *gin.Context) { adminPage(c, http.StatusOK, "dashboard.html", nil) })
+	return nil
+}
+
+func adminPage(c *gin.Context, status int, name string, data gin.H) {
+	if data == nil {
+		data = gin.H{}
+	}
+	data["User"] = auth.OptionalUser(c)
+	data["CSRF"] = forms.CSRFInput(csrf.Token(c))
+	c.Header("Cache-Control", "no-store")
+	c.Header("Content-Type", "text/html; charset=utf-8")
+	c.Status(status)
+	if err := adminPages.ExecuteTemplate(c.Writer, name, data); err != nil {
+		_ = c.Error(err)
+	}
+}

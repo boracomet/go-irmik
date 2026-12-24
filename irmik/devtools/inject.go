@@ -1,7 +1,9 @@
 package devtools
 
 import (
+	"bufio"
 	"bytes"
+	"net"
 	"net/http"
 	"strings"
 
@@ -10,6 +12,9 @@ import (
 
 const maxInjectBytes = 4 << 20
 
+// bodyWriter holds the response back so Inject can add the overlay to HTML.
+// Once skipped is set the response goes straight to the client: the body was
+// too large, the handler flushed (a stream), or the connection was hijacked.
 type bodyWriter struct {
 	gin.ResponseWriter
 	buf         bytes.Buffer
@@ -24,23 +29,56 @@ func (w *bodyWriter) WriteHeader(code int) {
 }
 
 func (w *bodyWriter) Write(data []byte) (int, error) {
-	if w.skipped {
-		w.flushHeader()
-		return w.ResponseWriter.Write(data)
-	}
-	if w.buf.Len()+len(data) > maxInjectBytes {
-		w.skipped = true
-		w.flushHeader()
-		if w.buf.Len() > 0 {
-			if _, err := w.ResponseWriter.Write(w.buf.Bytes()); err != nil {
-				return 0, err
-			}
-			w.buf.Reset()
+	if !w.skipped && w.buf.Len()+len(data) > maxInjectBytes {
+		if err := w.passThrough(); err != nil {
+			return 0, err
 		}
+	}
+	if w.skipped {
 		return w.ResponseWriter.Write(data)
 	}
 	return w.buf.Write(data)
 }
+
+// passThrough sends what is buffered and stops buffering.
+func (w *bodyWriter) passThrough() error {
+	if w.skipped {
+		return nil
+	}
+	w.skipped = true
+	w.flushHeader()
+	_, err := w.ResponseWriter.Write(w.buf.Bytes())
+	w.buf = bytes.Buffer{}
+	return err
+}
+
+// WriteHeaderNow is called by gin's AbortWithStatus. The header must wait with
+// the body, or the client gets the default 200 instead of the recorded status.
+func (w *bodyWriter) WriteHeaderNow() {
+	if w.skipped {
+		w.ResponseWriter.WriteHeaderNow()
+		return
+	}
+	w.wroteHeader = true
+}
+
+// Flush means the handler is streaming, so buffering would hold events back.
+func (w *bodyWriter) Flush() {
+	_ = w.passThrough()
+	w.ResponseWriter.Flush()
+}
+
+// Hijack hands the connection over (WebSocket); nothing may be written after it.
+func (w *bodyWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, rw, err := w.ResponseWriter.Hijack()
+	if err == nil {
+		w.skipped = true
+	}
+	return conn, rw, err
+}
+
+// Unwrap lets http.ResponseController reach the connection.
+func (w *bodyWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func (w *bodyWriter) WriteString(s string) (int, error) {
 	return w.Write([]byte(s))
@@ -72,10 +110,11 @@ func (w *bodyWriter) flushHeader() {
 	w.wroteHeader = true
 }
 
-// Inject wraps HTML responses and inserts the overlay script.
+// Inject wraps HTML responses and inserts the overlay script. HTMX requests are
+// left alone: they fetch parts of a page that has the overlay already.
 func (d *Dev) Inject() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if c.Request.Method == http.MethodHead {
+		if c.Request.Method == http.MethodHead || c.GetHeader("HX-Request") == "true" {
 			c.Next()
 			return
 		}
@@ -95,17 +134,10 @@ func (d *Dev) Inject() gin.HandlerFunc {
 		ct := bw.Header().Get("Content-Type")
 		body := bw.buf.Bytes()
 
-		if strings.Contains(ct, "text/event-stream") || strings.Contains(ct, "application/json") {
-			bw.flushHeader()
-			_, _ = bw.ResponseWriter.Write(body)
-			return
-		}
-
 		htmlish := strings.Contains(ct, "text/html") ||
 			(status >= 400 && strings.Contains(ct, "text/plain") && wantsHTML(c))
 		if !htmlish || bytes.Contains(body, []byte("/_irmik/dev/overlay.js")) {
-			bw.flushHeader()
-			_, _ = bw.ResponseWriter.Write(body)
+			_ = bw.passThrough()
 			return
 		}
 

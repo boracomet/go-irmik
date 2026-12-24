@@ -1,4 +1,4 @@
-<p align="center"><img src="assets/irmik.png" alt="Irmik" width="320" /></p>
+<p align="center"><img src="site/img/irmik-640.webp" alt="Irmik" width="320" /></p>
 
 # Irmik
 
@@ -18,28 +18,56 @@ It is for:
 - Admin and internal tools that need sessions, CSRF, RBAC, and HTMX.
 - Server-rendered sites with file-based routes.
 
-Current release: **[v0.3.1](CHANGELOG.md)** (Go 1.26+).
+Requires Go 1.26 or newer. What changed lately: [changelog](CHANGELOG.md).
 
 ## Quick start
 
 ```sh
 go install github.com/boracomet/go-irmik/cmd/irmik@latest
-irmik new hello
-cd hello && go run .
+irmik new hello          # add --admin for an /admin with login, CSRF and rate limits
+cd hello
+irmik dev                # http://127.0.0.1:8080
 ```
 
-See [examples/admin](examples/admin) for the complete admin and API example.
+`irmik dev` reloads templates in the browser and restarts the app when Go files
+change. `irmik build` writes the prerendered pages to `out/`, and `irmik start`
+runs the app in production mode. All three run your own `main.go`, so loaders,
+template functions and middleware behave the same everywhere. `go run .` works too.
+
+A page is a folder in `app/`. A loader gives it data, and everything you already
+have in Gin stays on `app.Engine`:
 
 ```go
-cfg := config.Default()
+cfg, err := config.Load("irmik.yaml")
+if err != nil {
+	log.Fatal(err)
+}
 app, err := irmik.New(cfg)
-if err != nil { panic(err) }
-app.Engine.GET("/", handler)
+if err != nil {
+	log.Fatal(err)
+}
+app.Engine.GET("/api/posts", listPosts) // plain Gin
+
+err = app.MountPages(irmik.MountOptions{
+	Loaders: map[string]router.Loader{
+		"/blog/:slug": irmik.AdaptLoader(post), // app/blog/[slug]/page.html
+	},
+})
+if err != nil {
+	log.Fatal(err)
+}
+if err := app.Run(context.Background()); err != nil {
+	log.Fatal(err)
+}
 ```
 
-For production, set `IRMIK_JWT_SECRET` to a strong random value. Empty and demo
-JWT secrets are rejected outside development. Do not store access tokens in
-`localStorage`; use an httpOnly BFF cookie or a server session.
+A loader that returns `router.ErrNotFound` answers 404 with `app/not-found.html`.
+See [examples/admin](examples/admin) for a complete admin and API app.
+
+For production, set `IRMIK_JWT_SECRET` to a strong random value if you use
+`EnableAuth`. Outside development the app does not start with an empty, short or
+demo secret. Do not store access tokens in `localStorage`; use an httpOnly BFF
+cookie or a server session.
 
 Core lives in the root module:
 
@@ -62,9 +90,8 @@ go get github.com/boracomet/go-irmik/irmik/grpcx
 go get github.com/boracomet/go-irmik/irmik/queue/asynqx
 ```
 
-Nested modules are versioned with their own tags (for example
-`irmik/db/gormx/v0.2.0`) once that cut is tagged. Until then, pin a commit or
-`@main`. See [catalog](docs/catalog.md).
+Nested modules have their own version tags, such as `irmik/db/gormx/v0.2.1`.
+See [catalog](docs/catalog.md).
 
 Links: [catalog](docs/catalog.md) · [auth](docs/auth.md) ·
 [security](docs/security.md) · [devtools](docs/devtools.md) ·

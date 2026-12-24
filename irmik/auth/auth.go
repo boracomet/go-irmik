@@ -4,6 +4,7 @@ package auth
 
 import (
 	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -15,6 +16,8 @@ import (
 const (
 	userContextKey = "irmik_auth_user"
 	sessionUserKey = "auth_user_id"
+	// rejectedContextKey marks a session whose user the lookup did not accept.
+	rejectedContextKey = "irmik_auth_rejected"
 )
 
 var (
@@ -123,7 +126,10 @@ func (a *Authenticator) SessionUserID(c *gin.Context) string {
 }
 
 // InjectSessionUser loads a User from the session via lookup and stores it in context.
-// lookup may return (nil, nil) for anonymous.
+//
+// Return (nil, nil) for a user that no longer exists or may no longer sign in.
+// RequireAuthSession then answers 401 although the session is still valid. A
+// lookup error does the same, so a database outage never lets anyone through.
 func (a *Authenticator) InjectSessionUser(lookup func(userID string) (*User, error)) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		id := a.SessionUserID(c)
@@ -137,7 +143,11 @@ func (a *Authenticator) InjectSessionUser(lookup func(userID string) (*User, err
 			return
 		}
 		u, err := lookup(id)
+		if err != nil {
+			slog.Error("auth: session user lookup", "err", err)
+		}
 		if err != nil || u == nil {
+			c.Set(rejectedContextKey, true)
 			c.Next()
 			return
 		}
@@ -162,7 +172,7 @@ func RequireAuth() gin.HandlerFunc {
 func (a *Authenticator) RequireAuthSession() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		id := a.SessionUserID(c)
-		if id == "" {
+		if id == "" || c.GetBool(rejectedContextKey) {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
 			return
 		}

@@ -10,6 +10,7 @@ package redisx
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -66,7 +67,7 @@ type redisPayload struct {
 func (s *redisStore) Get(ctx context.Context, id string) (session.Data, error) {
 	raw, err := s.client.Get(ctx, redisKey(id)).Bytes()
 	if err != nil {
-		if err == redis.Nil {
+		if errors.Is(err, redis.Nil) {
 			return session.Data{}, session.ErrNotFound
 		}
 		return session.Data{}, err

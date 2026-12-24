@@ -2,7 +2,6 @@ package auth
 
 import (
 	"crypto/rand"
-	"encoding/base64"
 	"errors"
 	"net/http"
 	"strings"
@@ -12,11 +11,21 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 )
 
+// Token types carried in the "typ" claim. Access and refresh tokens share one
+// signing key, so the claim is what keeps one from being used as the other.
+const (
+	tokenTypeAccess  = "access"
+	tokenTypeRefresh = "refresh"
+)
+
 // Claims are standard JWT claims plus user fields.
 type Claims struct {
 	UserID string   `json:"uid"`
 	Email  string   `json:"email,omitempty"`
 	Roles  []string `json:"roles,omitempty"`
+	// Type is "access". Tokens issued before v0.4.0 have no type and are still
+	// accepted as access tokens until they expire.
+	Type string `json:"typ,omitempty"`
 	jwt.RegisteredClaims
 }
 
@@ -38,20 +47,17 @@ func (a *Authenticator) IssueAccessToken(user User) (string, time.Time, error) {
 		return "", time.Time{}, errors.New("auth: JWTSecret is required")
 	}
 	exp := time.Now().Add(a.cfg.AccessTTL)
-	jti, err := newJTI()
-	if err != nil {
-		return "", time.Time{}, err
-	}
 	claims := Claims{
 		UserID: user.ID,
 		Email:  user.Email,
 		Roles:  user.Roles,
+		Type:   tokenTypeAccess,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Subject:   user.ID,
 			Issuer:    a.cfg.JWTIssuer,
 			ExpiresAt: jwt.NewNumericDate(exp),
 			IssuedAt:  jwt.NewNumericDate(time.Now()),
-			ID:        jti,
+			ID:        newJTI(),
 		},
 	}
 	tok := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
@@ -62,25 +68,41 @@ func (a *Authenticator) IssueAccessToken(user User) (string, time.Time, error) {
 	return signed, exp, nil
 }
 
-// ParseAccessToken validates and parses a JWT access token.
+// ParseAccessToken validates and parses a JWT access token. Refresh tokens are
+// rejected, as are tokens without a user ID or an expiry.
 func (a *Authenticator) ParseAccessToken(token string) (*Claims, error) {
 	if a.cfg.JWTSecret == "" {
 		return nil, errors.New("auth: JWTSecret is required")
 	}
-	parsed, err := jwt.ParseWithClaims(token, &Claims{}, func(t *jwt.Token) (any, error) {
-		if t.Method != jwt.SigningMethodHS256 {
-			return nil, ErrInvalidToken
-		}
-		return []byte(a.cfg.JWTSecret), nil
-	}, jwt.WithIssuer(a.cfg.JWTIssuer))
-	if err != nil || !parsed.Valid {
+	claims := &Claims{}
+	if err := a.parse(token, claims); err != nil {
 		return nil, ErrInvalidToken
 	}
-	claims, ok := parsed.Claims.(*Claims)
-	if !ok || claims.ID == "" {
+	if claims.Type != "" && claims.Type != tokenTypeAccess {
+		return nil, ErrInvalidToken
+	}
+	if claims.ID == "" || claims.UserID == "" {
 		return nil, ErrInvalidToken
 	}
 	return claims, nil
+}
+
+// parse verifies signature, algorithm, issuer and expiry, then fills claims.
+func (a *Authenticator) parse(token string, claims jwt.Claims) error {
+	parsed, err := jwt.ParseWithClaims(token, claims, func(*jwt.Token) (any, error) {
+		return []byte(a.cfg.JWTSecret), nil
+	},
+		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
+		jwt.WithIssuer(a.cfg.JWTIssuer),
+		jwt.WithExpirationRequired(),
+	)
+	if err != nil {
+		return err
+	}
+	if !parsed.Valid {
+		return ErrInvalidToken
+	}
+	return nil
 }
 
 // IssueTokenPair creates a short-lived access token and a one-time refresh token.
@@ -91,11 +113,8 @@ func (a *Authenticator) IssueTokenPair(user User) (TokenPair, error) {
 	if err != nil {
 		return TokenPair{}, err
 	}
-	id, err := newJTI()
-	if err != nil {
-		return TokenPair{}, err
-	}
-	claims := refreshClaims{Type: "refresh", RegisteredClaims: jwt.RegisteredClaims{
+	id := newJTI()
+	claims := refreshClaims{Type: tokenTypeRefresh, RegisteredClaims: jwt.RegisteredClaims{
 		Subject: user.ID, Issuer: a.cfg.JWTIssuer, ID: id,
 		ExpiresAt: jwt.NewNumericDate(time.Now().Add(a.cfg.RefreshTTL)),
 		IssuedAt:  jwt.NewNumericDate(time.Now()),
@@ -139,61 +158,43 @@ func (a *Authenticator) RevokeUser(userID string) {
 
 func (a *Authenticator) parseRefresh(token string) (*refreshClaims, error) {
 	claims := &refreshClaims{}
-	parsed, err := jwt.ParseWithClaims(token, claims, func(t *jwt.Token) (any, error) {
-		if t.Method != jwt.SigningMethodHS256 {
-			return nil, ErrInvalidToken
-		}
-		return []byte(a.cfg.JWTSecret), nil
-	}, jwt.WithIssuer(a.cfg.JWTIssuer))
-	if err != nil || !parsed.Valid || claims.Type != "refresh" || claims.ID == "" || claims.Subject == "" {
+	if err := a.parse(token, claims); err != nil {
+		return nil, ErrInvalidToken
+	}
+	if claims.Type != tokenTypeRefresh || claims.ID == "" || claims.Subject == "" {
 		return nil, ErrInvalidToken
 	}
 	return claims, nil
 }
 
-func newJTI() (string, error) {
-	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
-	}
-	return base64.RawURLEncoding.EncodeToString(b), nil
-}
+// newJTI returns a random token ID with at least 128 bits of entropy.
+func newJTI() string { return rand.Text() }
 
 // MiddlewareJWT extracts Bearer tokens, validates them, and injects User into context.
+// Requests without a Bearer token pass through anonymously.
 func (a *Authenticator) MiddlewareJWT() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		hdr := c.GetHeader("Authorization")
-		if hdr == "" || !strings.HasPrefix(strings.ToLower(hdr), "bearer ") {
-			c.Next()
-			return
-		}
-		raw := strings.TrimSpace(hdr[7:])
-		claims, err := a.ParseAccessToken(raw)
-		if err != nil {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
-			return
-		}
-		SetUser(c, User{
-			ID:    claims.UserID,
-			Email: claims.Email,
-			Roles: claims.Roles,
-		})
-		c.Next()
-	}
+	return a.jwtMiddleware(false)
 }
 
 // RequireJWT requires a valid Bearer JWT (injects User).
 func (a *Authenticator) RequireJWT() gin.HandlerFunc {
+	return a.jwtMiddleware(true)
+}
+
+func (a *Authenticator) jwtMiddleware(required bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		hdr := c.GetHeader("Authorization")
-		if hdr == "" || !strings.HasPrefix(strings.ToLower(hdr), "bearer ") {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
+		raw, ok := bearerToken(c.GetHeader("Authorization"))
+		if !ok {
+			if required {
+				unauthorizedJWT(c)
+				return
+			}
+			c.Next()
 			return
 		}
-		raw := strings.TrimSpace(hdr[7:])
 		claims, err := a.ParseAccessToken(raw)
 		if err != nil {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
+			unauthorizedJWT(c)
 			return
 		}
 		SetUser(c, User{
@@ -203,4 +204,18 @@ func (a *Authenticator) RequireJWT() gin.HandlerFunc {
 		})
 		c.Next()
 	}
+}
+
+func unauthorizedJWT(c *gin.Context) {
+	c.Header("WWW-Authenticate", "Bearer")
+	c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
+}
+
+// bearerToken returns the credentials of a "Bearer" Authorization header.
+func bearerToken(header string) (string, bool) {
+	scheme, token, ok := strings.Cut(header, " ")
+	if !ok || !strings.EqualFold(scheme, "bearer") {
+		return "", false
+	}
+	return strings.TrimSpace(token), true
 }

@@ -1,6 +1,8 @@
 package irmik
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -12,13 +14,40 @@ import (
 )
 
 func TestNewRejectsWeakJWTSecretOutsideDevelopment(t *testing.T) {
-	for _, secret := range []string{"", "dev-only-change-me-jwt-secret-32b", "not-long-enough"} {
+	for _, secret := range []string{" ", "dev-only-change-me-jwt-secret-32b", "not-long-enough"} {
 		cfg := config.Default()
 		cfg.App.Env = "production"
 		cfg.Auth.JWTSecret = secret
 		if _, err := New(cfg); err == nil {
 			t.Fatalf("New accepted production secret %q", secret)
 		}
+	}
+}
+
+// A site without auth has nothing to sign, so it needs no secret. As soon as
+// the app uses EnableAuth, a missing secret must stop it from starting.
+func TestProductionNeedsSecretOnlyWithAuth(t *testing.T) {
+	cfg := config.Default()
+	cfg.App.Env = "production"
+	cfg.Server.Port = 0
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel() // Run starts and stops at once
+
+	app, err := New(cfg)
+	if err != nil {
+		t.Fatalf("New without auth: %v", err)
+	}
+	if err := app.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run without auth: %v", err)
+	}
+
+	app, err = New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.EnableAuth()
+	if err := app.Run(ctx); !errors.Is(err, errWeakSecret) {
+		t.Fatalf("Run with auth and no secret = %v, want errWeakSecret", err)
 	}
 }
 

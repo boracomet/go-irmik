@@ -27,6 +27,23 @@ type Document[T any] struct {
 	Raw        string // Markdown body without frontmatter
 }
 
+// NotFoundError is returned for an unknown collection or slug. A loader can
+// return it as is: the router answers 404 for errors with a NotFound method.
+type NotFoundError struct {
+	Collection string
+	Slug       string // empty when the collection itself is unknown
+}
+
+func (e *NotFoundError) Error() string {
+	if e.Slug == "" {
+		return fmt.Sprintf("content: unknown collection %q", e.Collection)
+	}
+	return fmt.Sprintf("content: %s/%s not found", e.Collection, e.Slug)
+}
+
+// NotFound reports true. See router.ErrNotFound.
+func (e *NotFoundError) NotFound() bool { return true }
+
 // Entry is an untyped document (frontmatter as map).
 type Entry = Document[map[string]any]
 
@@ -137,7 +154,7 @@ func List[T any](s *Store, collection string) ([]Document[T], error) {
 	}
 	slugs, ok := s.files[collection]
 	if !ok {
-		return nil, fmt.Errorf("content: unknown collection %q", collection)
+		return nil, &NotFoundError{Collection: collection}
 	}
 	keys := make([]string, 0, len(slugs))
 	for slug := range slugs {
@@ -162,11 +179,11 @@ func Get[T any](s *Store, collection, slug string) (*Document[T], error) {
 	}
 	slugs, ok := s.files[collection]
 	if !ok {
-		return nil, fmt.Errorf("content: unknown collection %q", collection)
+		return nil, &NotFoundError{Collection: collection}
 	}
 	path, ok := slugs[slug]
 	if !ok {
-		return nil, fmt.Errorf("content: %s/%s not found", collection, slug)
+		return nil, &NotFoundError{Collection: collection, Slug: slug}
 	}
 	return loadDocument[T](s, collection, slug, path)
 }

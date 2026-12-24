@@ -12,6 +12,7 @@
 package openapi
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 	"sync"
@@ -139,7 +140,14 @@ func (d *Doc) Add(path, method string, op Operation) {
 // Handler serves the OpenAPI document as JSON.
 func (d *Doc) Handler() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		c.JSON(http.StatusOK, d)
+		d.mu.Lock() // routes may still be added while requests come in
+		body, err := json.Marshal(d)
+		d.mu.Unlock()
+		if err != nil {
+			_ = c.AbortWithError(http.StatusInternalServerError, err)
+			return
+		}
+		c.Data(http.StatusOK, "application/json; charset=utf-8", body)
 	}
 }
 
@@ -192,9 +200,8 @@ func MountSwagger(r gin.IRoutes, path, specURL string) {
 }
 
 func swaggerUIHTML(specURL string) string {
-	// Escape for use inside a JS string literal.
-	escaped := strings.ReplaceAll(specURL, `\`, `\\`)
-	escaped = strings.ReplaceAll(escaped, `"`, `\"`)
+	// JSON escapes "<" as well, so the value cannot close the script element.
+	quoted, _ := json.Marshal(specURL) // a string always marshals
 	return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -209,7 +216,7 @@ func swaggerUIHTML(specURL string) string {
   <script>
     window.onload = () => {
       window.ui = SwaggerUIBundle({
-        url: "` + escaped + `",
+        url: ` + string(quoted) + `,
         dom_id: "#swagger-ui",
         presets: [SwaggerUIBundle.presets.apis],
         layout: "BaseLayout"

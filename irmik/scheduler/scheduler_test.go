@@ -136,3 +136,22 @@ func TestStepCronStillValid(t *testing.T) {
 		t.Fatalf("next=%v want=%v", next, want)
 	}
 }
+
+func TestJobPanicDoesNotStopSchedule(t *testing.T) {
+	s := New()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var n atomic.Int32
+	if err := s.Add(Job{Name: "bad", Every: 5 * time.Millisecond, Fn: func(context.Context) error {
+		if n.Add(1) == 3 {
+			cancel()
+		}
+		panic("boom")
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Run(ctx)
+	if n.Load() < 3 {
+		t.Fatalf("job ran %d times, want 3", n.Load())
+	}
+}

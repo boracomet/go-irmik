@@ -30,8 +30,13 @@ func ListQuery(c *gin.Context, opts paginate.Options) paginate.Params {
 
 // RenderOrRedirect renders an HTMX partial when HX-Request is set; otherwise
 // redirects (full page navigation). Useful after create/update/delete.
+//
+// The partial replaces the page at redirectURL, so the browser's address moves
+// there too. Otherwise it would stay on the form's action, and reloading
+// /items/3/delete after a delete is a 404.
 func RenderOrRedirect(c *gin.Context, redirectURL string, render func(*gin.Context) error) {
 	if htmx.IsRequest(c) {
+		htmx.PushURL(c, redirectURL)
 		if render != nil {
 			_ = render(c)
 		}

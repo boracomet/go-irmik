@@ -10,6 +10,7 @@ package redisx
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -67,7 +68,7 @@ func New(redisURL string) (cache.Store, error) {
 func (s *redisStore) Get(ctx context.Context, key string) (cache.Entry, error) {
 	data, err := s.client.Get(ctx, redisKey(key)).Bytes()
 	if err != nil {
-		if err == redis.Nil {
+		if errors.Is(err, redis.Nil) {
 			return cache.Entry{}, cache.ErrMiss
 		}
 		return cache.Entry{}, err
@@ -107,8 +108,8 @@ func (s *redisStore) Delete(ctx context.Context, key string) error {
 func (s *redisStore) Clear(ctx context.Context) error {
 	iter := s.client.Scan(ctx, 0, "irmik:cache:*", 100).Iterator()
 	var keys []string
-	for iter.Next(ctx) {
-		keys = append(keys, iter.Val())
+	for key := range iter.Vals(ctx) {
+		keys = append(keys, key)
 		if len(keys) >= 100 {
 			if err := s.client.Del(ctx, keys...).Err(); err != nil {
 				return err

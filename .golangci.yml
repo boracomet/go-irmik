@@ -6,11 +6,20 @@ run:
 linters:
   default: none
   enable:
+    - copyloopvar
     - errcheck
+    - errorlint
     - govet
     - ineffassign
+    - intrange
+    - misspell
+    - modernize
     - staticcheck
+    - unconvert
     - unused
+    - usestdlibvars
+    - usetesting
+    - wastedassign
 
 formatters:
   enable:

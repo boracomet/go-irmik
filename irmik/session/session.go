@@ -3,6 +3,7 @@ package session
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"maps"
 	"net/http"
 	"sync"
 	"time"
@@ -91,6 +92,10 @@ func (w *persistWriter) Flush() {
 	w.beforeWrite()
 	w.ResponseWriter.Flush()
 }
+
+// Unwrap lets http.ResponseController reach the connection, for example to
+// clear the write deadline of an event stream.
+func (w *persistWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // Get returns the request Session (or nil if middleware not installed).
 func Get(c *gin.Context) *Session {
@@ -336,8 +341,6 @@ func cloneMap(m map[string]any) map[string]any {
 		return nil
 	}
 	out := make(map[string]any, len(m))
-	for k, v := range m {
-		out[k] = v
-	}
+	maps.Copy(out, m)
 	return out
 }

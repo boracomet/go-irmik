@@ -81,7 +81,7 @@ func TestRateLimitBlocksBurst(t *testing.T) {
 	r.GET("/", func(c *gin.Context) { c.Status(http.StatusOK) })
 
 	codes := make([]int, 0, 4)
-	for i := 0; i < 4; i++ {
+	for range 4 {
 		w := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, "/", nil)
 		req.RemoteAddr = "203.0.113.10:1234"
@@ -108,7 +108,7 @@ func TestLoginRateLimitHelper(t *testing.T) {
 	r.POST("/login", middleware.LoginRateLimit(), func(c *gin.Context) {
 		c.Status(http.StatusOK)
 	})
-	for i := 0; i < 6; i++ {
+	for i := range 6 {
 		w := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodPost, "/login", nil)
 		req.RemoteAddr = "198.51.100.1:9"

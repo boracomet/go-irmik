@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -108,7 +109,7 @@ type AuthConfig struct {
 // RealtimeConfig holds optional WebSocket / SSE settings (Phase 2.3).
 type RealtimeConfig struct {
 	// AllowedOrigins lists exact Origin values for WebSocket upgrades.
-	// Empty allows all origins (fine for local demos; restrict in production).
+	// Empty allows every origin in development and none anywhere else.
 	AllowedOrigins []string `yaml:"allowedOrigins"`
 }
 
@@ -196,7 +197,7 @@ func Default() Config {
 			MaxAge:   24 * time.Hour,
 			Path:     "/",
 			SameSite: "lax",
-			HTTPOnly: boolPtr(true),
+			HTTPOnly: new(true),
 		},
 		Auth: AuthConfig{
 			JWTIssuer: "irmik",
@@ -205,8 +206,6 @@ func Default() Config {
 		Realtime: RealtimeConfig{},
 	}
 }
-
-func boolPtr(v bool) *bool { return &v }
 
 // Load merges YAML file (optional), .env (optional), and environment variables.
 func Load(path string) (Config, error) {
@@ -323,7 +322,7 @@ func (c Config) IsDev() bool {
 }
 
 func (c Config) Addr() string {
-	return fmt.Sprintf("%s:%d", c.Server.Host, c.Server.Port)
+	return net.JoinHostPort(c.Server.Host, strconv.Itoa(c.Server.Port))
 }
 
 // CacheDriver returns the normalized cache driver name (memory|disk|redis).

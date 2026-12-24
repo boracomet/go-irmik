@@ -4,13 +4,19 @@
 package upload
 
 import (
+	"crypto/rand"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"log/slog"
 	"mime/multipart"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/gin-gonic/gin"
 )
@@ -21,7 +27,8 @@ type Options struct {
 	MaxBytes int64
 	// Field is the form field name for the file (default "file").
 	Field string
-	// AllowedMIME, when non-empty, restricts Content-Type / detected MIME.
+	// AllowedMIME lists accepted types; "image/*" accepts a group, except SVG,
+	// which has to be named because it can carry scripts.
 	AllowedMIME []string
 	// AllowAnyMIME disables the conservative default allowlist.
 	AllowAnyMIME bool
@@ -52,38 +59,43 @@ type File struct {
 	Header *multipart.FileHeader
 }
 
-// ErrTooLarge is returned when the upload exceeds MaxBytes.
-var ErrTooLarge = fmt.Errorf("upload: file too large")
-
-// ErrMIMERejected is returned when Content-Type is not allowed.
-var ErrMIMERejected = fmt.Errorf("upload: mime type not allowed")
+var (
+	// ErrTooLarge is returned when the upload exceeds MaxBytes.
+	ErrTooLarge = errors.New("upload: file too large")
+	// ErrMIMERejected is returned when the file's type is not allowed.
+	ErrMIMERejected = errors.New("upload: mime type not allowed")
+	// ErrInvalid is returned for a malformed form or a missing file field.
+	ErrInvalid = errors.New("upload: invalid upload")
+)
 
 // Parse reads a single file from the multipart form without writing to disk.
+//
+// File.ContentType is checked against the content: a client cannot get HTML
+// past an image allowlist by labelling it image/png.
 func Parse(c *gin.Context, opts Options) (*File, error) {
 	opts = opts.withDefaults()
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, opts.MaxBytes)
-	if err := c.Request.ParseMultipartForm(opts.MaxBytes); err != nil {
-		if strings.Contains(err.Error(), "request body too large") ||
-			strings.Contains(err.Error(), "http: request body too large") {
+	// Parts beyond 8 MiB go to temporary files instead of memory.
+	if err := c.Request.ParseMultipartForm(min(opts.MaxBytes, 8<<20)); err != nil {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			return nil, ErrTooLarge
 		}
-		return nil, fmt.Errorf("upload: parse multipart: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
 	fh, err := c.FormFile(opts.Field)
 	if err != nil {
-		return nil, fmt.Errorf("upload: form file %q: %w", opts.Field, err)
+		return nil, fmt.Errorf("%w: form file %q: %w", ErrInvalid, opts.Field, err)
 	}
 	if fh.Size > opts.MaxBytes {
 		return nil, ErrTooLarge
 	}
-	ct := fh.Header.Get("Content-Type")
-	if ct == "" || ct == "application/octet-stream" {
-		if detected, derr := sniffMIME(fh); derr == nil && detected != "" {
-			ct = detected
-		}
+	detected, err := sniffMIME(fh)
+	if err != nil {
+		return nil, fmt.Errorf("upload: read: %w", err)
 	}
-	if !mimeAllowed(ct, opts.AllowedMIME) {
-		return nil, fmt.Errorf("%w: %s", ErrMIMERejected, ct)
+	ct, ok := contentType(fh.Header.Get("Content-Type"), detected, opts)
+	if !ok {
+		return nil, fmt.Errorf("%w: %s", ErrMIMERejected, detected)
 	}
 	return &File{
 		Filename:    filepath.Base(fh.Filename),
@@ -94,11 +106,12 @@ func Parse(c *gin.Context, opts Options) (*File, error) {
 }
 
 // Save parses the upload and writes it under DestDir using a safe base name.
-// The returned File.Path is absolute when possible.
+// When the name is taken, a random suffix is added; existing files are never
+// replaced. File.Filename is the name on disk.
 func Save(c *gin.Context, opts Options) (*File, error) {
 	opts = opts.withDefaults()
 	if opts.DestDir == "" {
-		return nil, fmt.Errorf("upload: DestDir is required")
+		return nil, errors.New("upload: DestDir is required")
 	}
 	f, err := Parse(c, opts)
 	if err != nil {
@@ -107,77 +120,151 @@ func Save(c *gin.Context, opts Options) (*File, error) {
 	if err := os.MkdirAll(opts.DestDir, 0o755); err != nil {
 		return nil, fmt.Errorf("upload: mkdir: %w", err)
 	}
-	name := safeName(f.Filename)
-	dest := filepath.Join(opts.DestDir, name)
 	src, err := f.Header.Open()
 	if err != nil {
 		return nil, fmt.Errorf("upload: open: %w", err)
 	}
 	defer func() { _ = src.Close() }()
 
-	out, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o644)
+	// os.Root keeps the write inside DestDir whatever the client named the file.
+	root, err := os.OpenRoot(opts.DestDir)
+	if err != nil {
+		return nil, fmt.Errorf("upload: open dir: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	out, name, err := createUnique(root, safeName(f.Filename))
 	if err != nil {
 		return nil, fmt.Errorf("upload: create: %w", err)
 	}
-	defer func() { _ = out.Close() }()
-
-	n, err := io.Copy(out, io.LimitReader(src, opts.MaxBytes+1))
-	if err != nil {
-		_ = os.Remove(dest)
+	n, err := io.Copy(out, src)
+	if err = errors.Join(err, out.Close()); err != nil {
+		_ = root.Remove(name)
 		return nil, fmt.Errorf("upload: write: %w", err)
 	}
-	if n > opts.MaxBytes {
-		_ = os.Remove(dest)
-		return nil, ErrTooLarge
-	}
 	f.Size = n
-	f.Path = dest
+	f.Path = filepath.Join(opts.DestDir, name)
 	f.Filename = name
 	return f, nil
 }
 
-// Handler returns a Gin handler that saves the upload and responds with JSON metadata.
+func createUnique(root *os.Root, name string) (*os.File, string, error) {
+	ext := filepath.Ext(name)
+	candidate := name
+	for range 4 {
+		out, err := root.OpenFile(candidate, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o644)
+		if err == nil || !errors.Is(err, fs.ErrExist) {
+			return out, candidate, err
+		}
+		candidate = strings.TrimSuffix(name, ext) + "-" + strings.ToLower(rand.Text()[:10]) + ext
+	}
+	return nil, "", fs.ErrExist
+}
+
+// Handler returns a Gin handler that saves the upload and responds with JSON
+// metadata. Server-side failures are logged and answered with a generic 500.
 func Handler(opts Options) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		f, err := Save(c, opts)
-		if err != nil {
-			status := http.StatusBadRequest
-			if err == ErrTooLarge {
-				status = http.StatusRequestEntityTooLarge
-			}
-			c.JSON(status, gin.H{"error": err.Error()})
-			return
+		switch {
+		case err == nil:
+			c.JSON(http.StatusOK, gin.H{
+				"filename":     f.Filename,
+				"size":         f.Size,
+				"content_type": f.ContentType,
+			})
+		case errors.Is(err, ErrTooLarge):
+			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": ErrTooLarge.Error()})
+		case errors.Is(err, ErrMIMERejected):
+			c.JSON(http.StatusUnsupportedMediaType, gin.H{"error": err.Error()})
+		case errors.Is(err, ErrInvalid):
+			c.JSON(http.StatusBadRequest, gin.H{"error": ErrInvalid.Error()})
+		default:
+			slog.Error("upload: save", "err", err)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "upload: internal error"})
 		}
-		c.JSON(http.StatusOK, gin.H{
-			"filename":     f.Filename,
-			"size":         f.Size,
-			"content_type": f.ContentType,
-		})
 	}
 }
 
+const maxNameLen = 200
+
 func safeName(name string) string {
-	name = filepath.Base(name)
-	name = strings.ReplaceAll(name, "..", "")
-	name = strings.TrimSpace(name)
-	if name == "" || name == "." || name == string(filepath.Separator) {
+	name = name[strings.LastIndexAny(name, `/\`)+1:]
+	name = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || strings.ContainsRune(`<>:"|?*`, r) {
+			return -1
+		}
+		return r
+	}, name)
+	// No hidden files (.htaccess) and no trailing dot, which Windows drops.
+	name = strings.Trim(name, ". ")
+	if len(name) > maxNameLen {
+		ext := filepath.Ext(name)
+		if len(ext) > 20 {
+			ext = ""
+		}
+		name = strings.ToValidUTF8(name[:maxNameLen-len(ext)], "") + ext
+	}
+	if name == "" {
 		return "upload.bin"
 	}
 	return name
 }
 
+const octetStream = "application/octet-stream"
+
+// contentType picks the type to report for an upload and says whether opts
+// allows it. The declared type is more precise (text/csv, .docx) but written by
+// the client, so it counts only when it fits the detected one.
+func contentType(declared, detected string, opts Options) (string, bool) {
+	declared, detected = mediaType(declared), mediaType(detected)
+	if !fits(declared, detected) {
+		declared = detected
+	}
+	if opts.AllowAnyMIME && len(opts.AllowedMIME) == 0 {
+		return declared, true
+	}
+	// SVG can carry scripts, so "image/*" does not include it.
+	if declared == "image/svg+xml" && !slices.ContainsFunc(opts.AllowedMIME, func(a string) bool { return mediaType(a) == declared }) {
+		return "", false
+	}
+	if mimeAllowed(declared, opts.AllowedMIME) {
+		return declared, true
+	}
+	return detected, mimeAllowed(detected, opts.AllowedMIME)
+}
+
+// fits reports whether content that http.DetectContentType calls detected can
+// really be of the declared type.
+func fits(declared, detected string) bool {
+	switch detected {
+	case declared:
+		return true
+	case octetStream: // no known signature
+		return declared != "" && !strings.HasPrefix(declared, "text/")
+	case "text/plain": // CSV, JSON, Markdown, ...
+		return strings.HasPrefix(declared, "text/") && declared != "text/html" ||
+			declared == "application/json" || declared == "application/yaml" || declared == "image/svg+xml"
+	case "text/xml":
+		return declared == "application/xml" || strings.HasSuffix(declared, "+xml")
+	case "application/zip": // Office documents, EPUB, ...
+		return strings.HasPrefix(declared, "application/") && declared != octetStream
+	}
+	return false
+}
+
+func mediaType(ct string) string {
+	ct, _, _ = strings.Cut(ct, ";")
+	return strings.ToLower(strings.TrimSpace(ct))
+}
+
 func mimeAllowed(ct string, allowed []string) bool {
-	ct = strings.ToLower(strings.TrimSpace(strings.Split(ct, ";")[0]))
 	for _, a := range allowed {
-		a = strings.ToLower(strings.TrimSpace(a))
+		a = mediaType(a)
 		if a == ct {
 			return true
 		}
-		if strings.HasSuffix(a, "/*") {
-			prefix := strings.TrimSuffix(a, "/*")
-			if strings.HasPrefix(ct, prefix+"/") {
-				return true
-			}
+		if group, ok := strings.CutSuffix(a, "/*"); ok && strings.HasPrefix(ct, group+"/") {
+			return true
 		}
 	}
 	return false
@@ -190,8 +277,8 @@ func sniffMIME(fh *multipart.FileHeader) (string, error) {
 	}
 	defer func() { _ = f.Close() }()
 	buf := make([]byte, 512)
-	n, err := f.Read(buf)
-	if err != nil && err != io.EOF {
+	n, err := io.ReadFull(f, buf)
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
 		return "", err
 	}
 	return http.DetectContentType(buf[:n]), nil

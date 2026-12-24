@@ -98,7 +98,7 @@ func (d sqliteConnDialector) DefaultValueOf(field *schema.Field) clause.Expressi
 	return clause.Expr{SQL: "NULL"}
 }
 
-func (d sqliteConnDialector) BindVarTo(writer clause.Writer, _ *gorm.Statement, _ interface{}) {
+func (d sqliteConnDialector) BindVarTo(writer clause.Writer, _ *gorm.Statement, _ any) {
 	_ = writer.WriteByte('?')
 }
 
@@ -108,6 +108,6 @@ func (d sqliteConnDialector) QuoteTo(writer clause.Writer, str string) {
 	_ = writer.WriteByte('`')
 }
 
-func (d sqliteConnDialector) Explain(sql string, vars ...interface{}) string {
+func (d sqliteConnDialector) Explain(sql string, vars ...any) string {
 	return logger.ExplainSQL(sql, nil, `"`, vars...)
 }

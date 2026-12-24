@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"embed"
+	"errors"
 	"fmt"
 	"io/fs"
 	"sort"
@@ -23,7 +24,11 @@ type SQL struct {
 	driver string
 }
 
-// NewSQL wraps db. driver is "sqlite", "postgres", "pgx", or "mysql" (affects placeholders).
+// ErrUnsupportedDriver is returned for MySQL: the schema and the upserts use
+// syntax only SQLite and Postgres share. Implement Store for other databases.
+var ErrUnsupportedDriver = errors.New("rbac/store: only sqlite and postgres are supported")
+
+// NewSQL wraps db. driver is "sqlite", "postgres" or "pgx" (affects placeholders).
 func NewSQL(db *sql.DB, driver string) *SQL {
 	return &SQL{db: db, driver: strings.ToLower(strings.TrimSpace(driver))}
 }
@@ -32,6 +37,9 @@ func NewSQL(db *sql.DB, driver string) *SQL {
 func (s *SQL) EnsureSchema(ctx context.Context) error {
 	if s == nil || s.db == nil {
 		return fmt.Errorf("rbac/store: nil sql store")
+	}
+	if s.driver == "mysql" {
+		return ErrUnsupportedDriver
 	}
 	entries, err := fs.ReadDir(migrationsFS, "migrations")
 	if err != nil {
@@ -174,7 +182,7 @@ func rebindDollar(q string) string {
 	var b strings.Builder
 	b.Grow(len(q) + 8)
 	n := 0
-	for i := 0; i < len(q); i++ {
+	for i := range len(q) {
 		if q[i] == '?' {
 			n++
 			b.WriteByte('$')

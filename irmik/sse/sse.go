@@ -4,6 +4,7 @@ package sse
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,6 +14,8 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+
+	"github.com/boracomet/go-irmik/irmik/lifecycle"
 )
 
 const contentType = "text/event-stream"
@@ -61,10 +64,12 @@ func New(c *gin.Context, opts Options) (*Stream, error) {
 	for k, v := range opts.Headers {
 		h.Set(k, v)
 	}
+	// http.Server.WriteTimeout (30s by default) would otherwise kill the stream.
+	if err := http.NewResponseController(w).SetWriteDeadline(time.Time{}); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return nil, fmt.Errorf("sse: clear write deadline: %w", err)
+	}
 	w.WriteHeader(http.StatusOK)
 	flusher.Flush()
-	// http.Server.WriteTimeout otherwise kills the stream (~30s default).
-	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 
 	reqCtx := c.Request.Context()
 	ctx, cancel := context.WithCancel(reqCtx)
@@ -80,6 +85,10 @@ func New(c *gin.Context, opts Options) (*Stream, error) {
 		select {
 		case <-reqCtx.Done():
 			s.Close()
+		case <-lifecycle.ShuttingDown(reqCtx):
+			// Shutdown waits for open requests; a stream would hold it until
+			// the timeout. EventSource clients reconnect on their own.
+			s.Close()
 		case <-ctx.Done():
 		}
 	}()
@@ -91,7 +100,8 @@ func New(c *gin.Context, opts Options) (*Stream, error) {
 	return s, nil
 }
 
-// Context is cancelled when the client disconnects or Close is called.
+// Context is cancelled when the client disconnects, the server starts to shut
+// down, or Close is called.
 func (s *Stream) Context() context.Context { return s.ctx }
 
 // Close cancels the stream context and stops heartbeats.
@@ -152,7 +162,11 @@ func (s *Stream) Comment(text string) error {
 	if text == "" {
 		text = "ping"
 	}
-	if _, err := fmt.Fprintf(s.w, ": %s\n\n", text); err != nil {
+	if err := writeLines(s.w, ": ", text); err != nil {
+		s.cancel()
+		return err
+	}
+	if _, err := io.WriteString(s.w, "\n"); err != nil {
 		s.cancel()
 		return err
 	}
@@ -230,19 +244,27 @@ func writeEvent(w io.Writer, e Event) error {
 			return err
 		}
 	}
-	data := e.Data
-	if data == "" && e.Event == "" && e.ID == "" && e.Retry == 0 {
-		data = ""
-	}
-	for _, line := range strings.Split(data, "\n") {
-		if _, err := fmt.Fprintf(w, "data: %s\n", line); err != nil {
-			return err
-		}
+	if err := writeLines(w, "data: ", e.Data); err != nil {
+		return err
 	}
 	_, err := io.WriteString(w, "\n")
 	return err
 }
 
-func sanitizeField(s string) string {
-	return strings.ReplaceAll(strings.ReplaceAll(s, "\n", ""), "\r", "")
+// lineEnds maps every line terminator of the event-stream format to "\n". A
+// bare "\r" also ends a line there, so leaving one in user data would let it
+// start a field of its own ("\revent: admin").
+var lineEnds = strings.NewReplacer("\r\n", "\n", "\r", "\n")
+
+func writeLines(w io.Writer, prefix, text string) error {
+	for line := range strings.SplitSeq(lineEnds.Replace(text), "\n") {
+		if _, err := io.WriteString(w, prefix+line+"\n"); err != nil {
+			return err
+		}
+	}
+	return nil
 }
+
+var fieldStrip = strings.NewReplacer("\n", "", "\r", "", "\x00", "")
+
+func sanitizeField(s string) string { return fieldStrip.Replace(s) }

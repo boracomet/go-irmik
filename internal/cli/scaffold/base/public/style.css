@@ -1,0 +1,14 @@
+:root { color-scheme: light dark; --line: color-mix(in srgb, currentColor 18%, transparent); }
+* { box-sizing: border-box; }
+body { margin: 0; font: 1rem/1.6 system-ui, sans-serif; }
+header, main { max-width: 44rem; margin: 0 auto; padding: 1.25rem; }
+header { display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--line); }
+header a { color: inherit; text-decoration: none; }
+h1 { line-height: 1.2; }
+code { font-family: ui-monospace, monospace; font-size: .9em; }
+form { display: grid; gap: 1rem; max-width: 22rem; }
+label { display: grid; gap: .35rem; }
+input, button { font: inherit; padding: .55rem .75rem; border: 1px solid var(--line); border-radius: .4rem; }
+button { cursor: pointer; }
+[role="alert"] { color: #b3261e; }
+@media (prefers-color-scheme: dark) { [role="alert"] { color: #ffb4ab; } }

@@ -97,7 +97,7 @@
         });
       }
     } else {
-      body.innerHTML = `<p>env <code></code></p><p>listen <code></code></p><p class="muted">Live reload watches app/ and templates/. Go files need a process restart. Vite HMR handles islands.</p>`;
+      body.innerHTML = `<p>env <code></code></p><p>listen <code></code></p><p class="muted">Saved templates, content and public files reload this tab. <b>irmik dev</b> restarts the app when Go files change. Vite HMR handles islands.</p>`;
       const codes = body.querySelectorAll("code");
       codes[0].textContent = info.env || "development";
       codes[1].textContent = info.addr || "";
@@ -148,7 +148,11 @@
 
   try {
     const es = new EventSource(PREFIX + "/events");
-    es.addEventListener("open", () => { connected = true; paint(); });
+    let boot = "";
+    es.addEventListener("boot", (ev) => {
+      if (boot && boot !== ev.data) location.reload();
+      boot = ev.data;
+    });
     es.onopen = () => { connected = true; paint(); };
     es.onerror = () => { connected = false; paint(); };
     es.addEventListener("reload", () => { location.reload(); });

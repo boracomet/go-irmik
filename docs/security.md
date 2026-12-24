@@ -51,22 +51,26 @@ Or configure yourself:
 app.EnableRateLimit(middleware.RateLimitConfig{RPS: 20, Burst: 40})
 ```
 
-Keys default to `c.ClientIP()` (honors Gin trusted proxies).
+Keys default to `c.ClientIP()` (honors Gin trusted proxies). IPv6 clients count per /64 network, because one client usually has a whole /64. Refused requests get a `Retry-After` header.
 
 ## Secrets & cookies (production)
 
 | Setting | Guidance |
 |---------|----------|
-| `auth.jwtSecret` / `IRMIK_JWT_SECRET` | **Required** outside development. Startup rejects empty, known demo values, and secrets shorter than 32 characters; use a long random secret. |
+| `auth.jwtSecret` / `IRMIK_JWT_SECRET` | **Required** outside development when you call `EnableAuth`. `Run` rejects empty, known demo values, and secrets shorter than 32 characters; use a long random secret. `irmik build` does not need it. |
 | `session.secure` | Cookie `Secure` flag. If omitted, Irmik sets Secure when env is **not** `development`. Force `true` behind HTTPS. |
 | `session` secret / Redis URL | Prefer env (`IRMIK_SESSION_SECRET`, `REDIS_URL`); do not commit real values. |
 
 Report vulnerabilities privately via [SECURITY.md](../SECURITY.md) — do not paste live secrets into GitHub issues.
 
+## Uploads
+
+`irmik/upload` decides the type from the file's content, not from the `Content-Type` the client sends. The default allowlist is JPEG, PNG, WebP and PDF. `image/*` does not include SVG, which can carry scripts; name `image/svg+xml` if you need it.
+
 ## Admin checklist
 
 1. `app.EnableSecureDefaults()` (or explicit `EnableRateLimit`)
-2. `app.EnableSessions()` + `csrf.Middleware` for cookie/session UIs
+2. `app.EnableSessions()` + `csrf.Middleware` for cookie/session UIs (or `csrf.CrossOrigin` without sessions)
 3. Strong `IRMIK_JWT_SECRET` (never ship demo secrets)
 4. HTTPS in production (headers already emit HSTS when `app.env` is not development)
 5. Secure session cookies (`session.secure` / production default)
@@ -78,4 +82,4 @@ Report vulnerabilities privately via [SECURITY.md](../SECURITY.md) — do not pa
 |-----|---------|
 | `SecureHeaders`, `RateLimit`, `LoginRateLimit` | [`irmik/middleware`](../irmik/middleware) |
 | `EnableSecureDefaults`, `EnableRateLimit`, `EnableSecureHeaders` | [`irmik.App`](../irmik/app.go) |
-| CSRF | [`irmik/csrf`](../irmik/csrf) |
+| `csrf.Middleware`, `csrf.CrossOrigin` | [`irmik/csrf`](../irmik/csrf) |

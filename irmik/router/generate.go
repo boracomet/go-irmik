@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -119,5 +120,7 @@ func durationLit(d time.Duration) string {
 
 // SetRoutes replaces the in-memory route table (used by generated ApplyGeneratedRoutes).
 func (r *Router) SetRoutes(routes []Route) {
-	r.routes = append([]Route(nil), routes...)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.routes = slices.Clone(routes)
 }

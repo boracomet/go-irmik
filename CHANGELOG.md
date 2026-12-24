@@ -1,5 +1,69 @@
 # Changelog
 
+## v0.4.0 - unreleased
+
+A pass over the whole repository: security fixes, a CLI that runs your own program, and current Go idioms and dependencies. Still requires Go 1.26 or newer. CI now also tests Go 1.27.
+
+**Security**
+
+- **`auth`: a refresh token no longer works as an access token.** Both were signed the same way, so `RequireJWT` accepted a refresh token as a bearer token, even after `RevokeUser`. Tokens now carry a type and each parser checks it. *Everyone has to log in again after the upgrade,* because older tokens have no type.
+- **`auth`: deleted users lose their session.** `RequireAuthSession` let a request through when the `InjectSessionUser` lookup returned no user or an error. It now answers 401.
+- **`upload`: the file's content decides its type.** The client's `Content-Type` was trusted, so HTML labelled `image/png` was stored. `image/*` no longer includes SVG; name `image/svg+xml` to accept it. A second upload with the same name gets a new name instead of an error, and `AllowAnyMIME` works.
+- **`storage`: local files stay inside the root**, also through symbolic links (`os.Root`). Links that point outside the store stop working.
+- **`middleware`: rate limits have bounded memory and count IPv6 clients per /64.** Responses carry `Retry-After`.
+- **`imagex`: images over 50 million pixels are refused** with `ErrTooManyPixels` before they are decoded. `Options.MaxPixels` changes the limit for `Transform` and `Variants`.
+- **`mail`: headers are encoded**, so a line break in a subject or address cannot add headers. SMTP follows the context and uses STARTTLS when the server offers it.
+- `auth.CheckPassword` rejects malformed argon2 hashes, one form of which matched every password.
+- The server has a 10 second limit for request headers, also when `readTimeout` is `0s`.
+- New `csrf.CrossOrigin(trusted...)`: an origin check without a token or a session, on top of `http.CrossOriginProtection`.
+
+**CLI**
+
+- **`irmik build`, `dev` and `start` run your `main.go`.** They used to mount `app/` on their own, without your loaders, so built pages had empty headings. `--main` names another package directory.
+- `irmik dev` restarts the app when Go files, pages, `irmik.yaml` or `.env` change, and keeps the running version when the new one does not compile. It starts Vite when the project has it installed.
+- `irmik new` writes a small working project from embedded files and runs `go mod tidy`; `--admin` used to fail with "missing go.sum entry". New flags: `--module`, `--no-tidy`.
+- New `App.Export` and `App.Exporting`, and `MountOptions.Paths` for the parameters of dynamic routes at build time.
+
+**Pages**
+
+- Loaders can return `router.ErrNotFound` (or `content.NotFoundError`) for a 404. `app/not-found.html` is the 404 page.
+- Files in `public/` are served at the site root when no route matches, except HTML and dotfiles.
+- In development, pages from an earlier `irmik build` no longer hide the current templates.
+- Cached and prerendered pages answer `If-None-Match` with 304.
+- `/ready` turns off as soon as shutdown begins, and `after_start` runs once the port is bound.
+
+**Development mode**
+
+- Error responses keep their status. The overlay turned a 403 into a 200.
+- Event streams work. The overlay buffered them, so no event arrived.
+- The overlay script is no longer added to HTMX partials.
+- Open tabs reload after a restart, and an open tab no longer delays shutdown.
+- React islands get the Fast Refresh preamble and keep their state on hot updates.
+
+**Fixes**
+
+- `queue`: a delayed job is no longer dropped when the request that queued it ends. `queue` and `scheduler` log errors and recover from panics.
+- `admin.RenderOrRedirect` moves the browser address to the target page for HTMX requests. After a delete it stayed on `/items/3/delete`, which is a 404 on reload.
+- `ws`: `Hub.Close` disconnects clients with a close frame.
+- `cache`: `Clear` on a disk cache deletes only files the cache wrote.
+- `session`: expired in-memory sessions are removed.
+- `rbac/store`: MySQL returns `ErrUnsupportedDriver` instead of failing on SQL syntax.
+- `cors`: `Vary: Origin` is also set on refused requests.
+- `otelx`: `Setup` no longer fails on a schema URL conflict.
+- `config`: `Addr()` is correct for IPv6 hosts.
+
+**Behaviour to check when you upgrade**
+
+- An app without `EnableAuth` starts in production without a JWT secret. With `EnableAuth`, the error now comes from `Run` instead of `New`.
+- Everyone logs in again if you use JWT, SVG uploads must be named, and links out of a local store stop working (see Security).
+
+**Project**
+
+- Dependencies updated in all six modules, and in the npm files of the blog example and the islands scaffold.
+- CI tests every module on Go 1.26 and 1.27 with `-race`, `go mod tidy -diff` and `govulncheck`, always on the newest patch release. Pull requests were failing because CI used a cached Go with known advisories.
+- More linters, including `modernize` and `errorlint`.
+- `site/`: a landing page in plain HTML and CSS.
+
 ## v0.3.1 - 2026-12-08
 
 Bug-fix release on v0.3.0. No API removals. Still requires Go 1.26 or newer.

@@ -18,6 +18,8 @@ function islandEntries(): Record<string, string> {
 
 export default defineConfig({
   plugins: [react()],
+  // Go serves public/. Without this, Vite copies all of it into public/islands.
+  publicDir: false,
   build: {
     manifest: true,
     outDir: "public/islands",

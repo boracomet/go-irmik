@@ -4,6 +4,7 @@
 package paginate
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 
@@ -145,12 +146,7 @@ func FilterColumn(name string, whitelist []string) string {
 }
 
 func contains(list []string, v string) bool {
-	for _, x := range list {
-		if x == v {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(list, v)
 }
 
 // safeIdent allows simple SQL identifiers: letters, digits, underscore, optional schema.dot.

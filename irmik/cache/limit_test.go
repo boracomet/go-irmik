@@ -2,8 +2,10 @@ package cache
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -24,7 +26,7 @@ func TestMemoryStoreLRULimit(t *testing.T) {
 	if err := s.Set(ctx, "d", Entry{Body: []byte("d")}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Get(ctx, "b"); err != ErrMiss {
+	if _, err := s.Get(ctx, "b"); !errors.Is(err, ErrMiss) {
 		t.Fatalf("least recently used entry should be evicted, got %v", err)
 	}
 	for _, k := range []string{"a", "c", "d"} {
@@ -55,7 +57,7 @@ func TestMemoryStoreEvictsExpiredFirst(t *testing.T) {
 func TestMemoryStoreBoundedUnderManyKeys(t *testing.T) {
 	ctx := context.Background()
 	s := NewMemoryWithLimit(100)
-	for i := 0; i < 5000; i++ {
+	for i := range 5000 {
 		_ = s.Set(ctx, fmt.Sprintf("GET|/blog?x=%d|en", i), Entry{Body: []byte("p")})
 	}
 	if got := len(s.(*memoryStore).items); got != 100 {
@@ -70,7 +72,7 @@ func TestDiskStoreLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < 50; i++ {
+	for i := range 50 {
 		if err := s.Set(ctx, fmt.Sprintf("k%d", i), Entry{Body: []byte("v")}); err != nil {
 			t.Fatal(err)
 		}
@@ -111,5 +113,32 @@ func TestPageKey(t *testing.T) {
 	}
 	if PageKey("GET", "/blog", "q=%zz", "en") == PageKey("GET", "/blog", "", "en") {
 		t.Fatal("malformed query collapsed into the bare path key")
+	}
+}
+
+// cache.diskDir may point at a directory that holds other files.
+func TestDiskClearKeepsForeignFiles(t *testing.T) {
+	dir := t.TempDir()
+	s, err := NewDisk(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Set(t.Context(), "page:/a", Entry{Body: []byte("x")}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"notes.txt", "package.json"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("mine"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Clear(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	left, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(left) != 2 {
+		t.Fatalf("left after Clear: %v, want the two foreign files", left)
 	}
 }

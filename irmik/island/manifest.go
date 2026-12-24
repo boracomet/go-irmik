@@ -2,6 +2,7 @@ package island
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -61,6 +62,9 @@ func ParseManifest(data []byte) (Manifest, error) {
 	return m, nil
 }
 
+// ErrNoManifest means the islands have not been built yet.
+var ErrNoManifest = errors.New("island: no Vite manifest; run `npm run build`")
+
 // LoadManifestFromOutDir tries common Vite manifest locations under outDir:
 //   - outDir/manifest.json
 //   - outDir/.vite/manifest.json (Vite 5+)
@@ -80,7 +84,7 @@ func LoadManifestFromOutDir(outDir string) (Manifest, string, error) {
 		}
 		errs = append(errs, p)
 	}
-	return nil, "", fmt.Errorf("island: manifest not found (tried %s)", strings.Join(errs, ", "))
+	return nil, "", fmt.Errorf("%w (tried %s)", ErrNoManifest, strings.Join(errs, ", "))
 }
 
 // Lookup finds a chunk for an island component name (e.g. "Counter").
@@ -127,7 +131,7 @@ func (m Manifest) Lookup(name string) (Chunk, string, bool) {
 	return Chunk{}, "", false
 }
 
-// EntryScripts returns the entry JS file plus CSS files for name, resolving
+// EntryAssets returns the entry JS file plus CSS files for name, resolving
 // transitive imports' CSS. The entry module itself is enough for ES modules
 // (shared JS chunks load via import); CSS must be linked explicitly.
 func (m Manifest) EntryAssets(name string) (js string, css []string, err error) {
@@ -139,6 +143,7 @@ func (m Manifest) EntryAssets(name string) (js string, css []string, err error) 
 		return "", nil, fmt.Errorf("island: manifest entry %q has empty file", key)
 	}
 	seenCSS := map[string]struct{}{}
+	seenChunk := map[string]struct{}{key: {}} // chunks may import each other in a cycle
 	var collect func(Chunk)
 	collect = func(c Chunk) {
 		for _, href := range c.CSS {
@@ -152,6 +157,10 @@ func (m Manifest) EntryAssets(name string) (js string, css []string, err error) 
 			css = append(css, href)
 		}
 		for _, imp := range c.Imports {
+			if _, seen := seenChunk[imp]; seen {
+				continue
+			}
+			seenChunk[imp] = struct{}{}
 			if next, ok := m[imp]; ok {
 				collect(next)
 			}

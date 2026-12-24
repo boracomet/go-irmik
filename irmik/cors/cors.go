@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+
+	"github.com/boracomet/go-irmik/internal/httpx"
 )
 
 // Options configures Cross-Origin Resource Sharing.
@@ -70,6 +72,11 @@ func Middleware(opts Options) gin.HandlerFunc {
 
 	return func(c *gin.Context) {
 		origin := c.GetHeader("Origin")
+		if !allowAll || opts.AllowCredentials {
+			// The answer depends on Origin even when the header is missing or
+			// refused, so caches must keep those responses apart.
+			httpx.AddVary(c.Writer.Header(), "Origin")
+		}
 		if origin != "" {
 			allowed := ""
 			if allowAll && !opts.AllowCredentials {
@@ -85,7 +92,6 @@ func Middleware(opts Options) gin.HandlerFunc {
 				if expose != "" {
 					c.Header("Access-Control-Expose-Headers", expose)
 				}
-				c.Header("Vary", "Origin")
 			}
 		}
 

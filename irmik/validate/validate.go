@@ -51,8 +51,7 @@ func (e Errors) Add(field, message string) {
 
 // AsErrors extracts Errors from err, if present.
 func AsErrors(err error) (Errors, bool) {
-	var ve Errors
-	if errors.As(err, &ve) {
+	if ve, ok := errors.AsType[Errors](err); ok {
 		return ve, true
 	}
 	return nil, false
@@ -132,12 +131,10 @@ func wrapBind(err error) error {
 	if err == nil {
 		return nil
 	}
-	var verrs validator.ValidationErrors
-	if errors.As(err, &verrs) {
+	if _, ok := errors.AsType[validator.ValidationErrors](err); ok {
 		return fromValidator(err)
 	}
-	var syn *json.SyntaxError
-	if errors.As(err, &syn) {
+	if _, ok := errors.AsType[*json.SyntaxError](err); ok {
 		e := make(Errors)
 		e.Add("_", "invalid JSON")
 		return e
