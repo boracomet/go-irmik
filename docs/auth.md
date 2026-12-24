@@ -51,6 +51,7 @@ a := app.EnableAuth()             // JWT + session helpers
 
 app.Engine.Use(a.InjectSessionUser(lookupByID))
 app.Engine.Use(csrf.Middleware(csrf.Options{}))
+// lookupByID returns nil for a deleted user: RequireAuthSession then answers 401.
 
 app.Engine.POST("/login", middleware.LoginRateLimit(), func(c *gin.Context) {
     // validate.BindJSON → auth.CheckPassword → a.LoginSession(c, user)
@@ -74,7 +75,7 @@ _ = auth.CheckPassword(hash, pw)
 
 ## JWT
 
-Access tokens are HS256 JWTs. Rotating refresh tokens are optional and stored in a `RefreshStore`.
+Access tokens are HS256 JWTs. Access and refresh tokens carry a type, so one is not accepted in place of the other. Rotating refresh tokens are optional and stored in a `RefreshStore`.
 
 The default `MemoryRefreshStore` is **process-local**: TTL/GC in this process, gone on restart, not shared across replicas. Do not treat in-memory rotation as a production JWT story. Implement `RefreshStore` (Redis/SQL) for multi-instance deploys.
 
@@ -99,6 +100,18 @@ Implement `auth.Provider` (`Name`, `AuthCodeURL`, `Exchange`). Built-ins:
 ## CSRF
 
 After session middleware, `csrf.Middleware` stores a token in the session. Clients send `X-CSRF-Token` or form field `_csrf`. Read with `csrf.Token(c)`.
+
+For an app without sessions or server-rendered forms, check the origin instead. No token is needed:
+
+```go
+guard, err := csrf.CrossOrigin("https://app.example.com") // trusted origins, optional
+if err != nil {
+    log.Fatal(err)
+}
+app.Engine.Use(guard)
+```
+
+It rejects unsafe requests that a browser marks as cross-origin (`Sec-Fetch-Site`, `Origin`). Clients that send neither header, such as curl, pass.
 
 ## RBAC
 

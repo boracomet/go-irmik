@@ -16,28 +16,18 @@ Reference app for file-based routes, Markdown content, ISR, and a React/Vite isl
 From this directory:
 
 ```bash
-# optional: islands HMR
-npm install
-npm run dev          # Vite on :5173
-
-# in another terminal
-go run .             # Gin on :8080
+npm install                      # once, for the React island
+go run ../../cmd/irmik dev       # app on :8080 and Vite on :5173
 ```
 
-Or use the CLI from the repo root after `go install` / `go run ./cmd/irmik`:
-
-```bash
-cd examples/blog
-go run ../../cmd/irmik dev -c irmik.yaml
-```
-
-> Loaders in this example are registered in `main.go`. Plain `irmik dev` mounts pages without those loaders — prefer `go run .` for the full demo.
+`go run .` works too. Then start Vite yourself with `npm run dev`.
 
 ## Build
 
 ```bash
-npm install && npm run build   # islands → public/islands
-go run ../../cmd/irmik build -c irmik.yaml
+npm run build                    # islands → public/islands
+go run ../../cmd/irmik build     # pages → out/
+go run ../../cmd/irmik start     # production mode
 ```
 
 SSG/ISR HTML lands in `out/` with `sitemap.xml` and `robots.txt`. Content-driven paths expand `/blog/:slug` from `content/posts`.

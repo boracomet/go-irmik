@@ -15,7 +15,7 @@ This catalog is **frozen** (no new packages). Heavy backends that used to live i
 | `github.com/boracomet/go-irmik/irmik/grpcx` | gRPC server/client helpers |
 | `github.com/boracomet/go-irmik/irmik/queue/asynqx` | hibiken/asynq queue driver |
 
-Import paths are the same as before (`irmik/storage/s3x`, …). After v0.2.0, nested modules are tagged as `irmik/<path>/v0.2.0` (for example `irmik/db/gormx/v0.2.0`). Until those tags exist, pin `@main` or a commit.
+Import paths are the same as before (`irmik/storage/s3x`, …). Nested modules are tagged as `irmik/<path>/vX.Y.Z` (for example `irmik/db/gormx/v0.2.1`), so `go get` finds them by import path.
 
 A couple of tiny OpenTelemetry API modules (`otel/trace`, `otelhttp`) may still appear as **indirect** root deps via golang-migrate’s test graph (Docker). That is not the OTel SDK and is not `otelx`.
 
@@ -53,10 +53,11 @@ A couple of tiny OpenTelemetry API modules (`otel/trace`, `otelhttp`) may still 
 
 | Package | Import | What gets linked |
 |---------|--------|------------------|
-| `irmik/session` | explicit | Cookie sessions (memory) |
+| `irmik/session` | `app.EnableSessions()` | Cookie sessions (memory); part of the core |
 | `irmik/session/redisx` | blank or `New` | go-redis session store |
-| `irmik/csrf` | explicit | CSRF (uses session) |
-| `irmik/auth`, `irmik/rbac` | explicit | JWT/passwords/OAuth stubs/RBAC (presets, `Can`, Gin guards) |
+| `irmik/csrf` | explicit | CSRF token (uses session) or `CrossOrigin` (no session) |
+| `irmik/auth` | `app.EnableAuth()` | JWT/passwords/OAuth stubs; part of the core |
+| `irmik/rbac` | explicit | RBAC (presets, `Can`, Gin guards) |
 | `irmik/rbac/store` | explicit | Memory/SQL role persistence + `LoadRegistry` (not in core) |
 | `irmik/validate` | explicit | go-playground/validator |
 | `irmik/db` | explicit | `database/sql` open |
@@ -254,7 +255,7 @@ go srv.ListenAndServe(ctx)
 
 ### Dev overlay
 
-When `cfg.IsDev()`, `irmik.New` injects a bottom-left badge into HTML. Click it for template/JS errors, file routes, and server info. `irmik dev` live-reloads the tab after `app/` or `templates/` saves. Island TSX errors stay in the Vite overlay. Production (`irmik start` / `env: production`) does not mount this.
+When `cfg.IsDev()`, `irmik.New` injects a bottom-left badge into HTML. Click it for template/JS errors, file routes, and server info. The tab reloads after saves in `app/`, `templates/` or `public/`; `irmik dev` also restarts the app when Go files change. Island TSX errors stay in the Vite overlay. Production (`irmik start` / `env: production`) does not mount this.
 
 ### Image transform (incl. WebP encode)
 
@@ -279,6 +280,8 @@ app.MountPages(irmik.MountOptions{
 ```html
 {{ img "/hero.jpg" (dict "alt" "Hero" "width" 1440 "height" 810 "priority" true) }}
 ```
+
+Images over 50 million pixels are refused. For `Transform` and `Variants`, `Options.MaxPixels` changes the limit.
 
 `priority` is for the LCP/hero image (`fetchpriority=high`, no `loading=lazy`). Other images lazy-load.
 

@@ -11,7 +11,7 @@ Optional packages for long-lived connections on Gin. They do not auto-mount on `
 
 `http.Server.WriteTimeout` applies from the moment headers are written. Irmik’s default is `30s`.
 
-- **SSE:** `sse.New` clears the per-connection write deadline (`ResponseController.SetWriteDeadline(zero)`), so the default WriteTimeout should not kill an open stream. Heartbeats still help proxies.
+- **SSE:** `sse.New` clears the per-connection write deadline (`ResponseController.SetWriteDeadline(zero)`), so the default WriteTimeout should not kill an open stream. Heartbeats still help proxies. Streams end when the server shuts down.
 - **WebSocket:** the upgrade hijacks the connection; WriteTimeout does not apply after hijack.
 - **IdleTimeout:** `irmik.App` sets `http.Server.IdleTimeout` (default `60s`) for keep-alive connections between requests. It does not bound an active SSE write.
 
@@ -105,7 +105,7 @@ app.Engine.GET("/ws/chat", hub.ServeHTTP) // starts the loop if Start was not ca
 // hub.BroadcastRoom("lobby", []byte("hi"))
 ```
 
-Clients in a room rebroadcast inbound text to that room; clients with no room broadcast globally. The write pump sends WebSocket pings; graceful close uses a close control frame.
+Clients in a room rebroadcast inbound text to that room; clients with no room broadcast globally. The write pump sends WebSocket pings; graceful close uses a close control frame. `hub.Close()` disconnects every client; browsers see code 1001 (going away).
 
 ## Example
 
