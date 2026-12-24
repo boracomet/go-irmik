@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Admin · __NAME__</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header>
+    <a href="/admin"><strong>__NAME__ admin</strong></a>
+    <form method="post" action="/admin/logout">{{ .CSRF }}<button>Sign out</button></form>
+  </header>
+  <main>
+    <h1>Welcome, {{ .User.Name }}</h1>
+    <p>Add your own pages in <code>admin.go</code>. For roles, tables and forms see <code>examples/admin</code> in the go-irmik repository.</p>
+  </main>
+</body>
+</html>

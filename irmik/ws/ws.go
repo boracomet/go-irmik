@@ -154,14 +154,11 @@ type Hub struct {
 	mu      sync.RWMutex
 	clients map[*Client]struct{}
 	rooms   map[string]map[*Client]struct{}
+	closed  bool
 	opts    Options
 
-	register   chan *Client
-	unregister chan *Client
-	broadcast  chan Envelope
-
+	broadcast chan Envelope
 	done      chan struct{}
-	closeOnce sync.Once
 	startOnce sync.Once
 }
 
@@ -175,40 +172,25 @@ type Envelope struct {
 // Start and Run remain valid explicit entry points.
 func NewHub(opts Options) *Hub {
 	return &Hub{
-		clients:    make(map[*Client]struct{}),
-		rooms:      make(map[string]map[*Client]struct{}),
-		opts:       opts,
-		register:   make(chan *Client),
-		unregister: make(chan *Client),
-		broadcast:  make(chan Envelope, 256),
-		done:       make(chan struct{}),
+		clients:   make(map[*Client]struct{}),
+		rooms:     make(map[string]map[*Client]struct{}),
+		opts:      opts,
+		broadcast: make(chan Envelope, 256),
+		done:      make(chan struct{}),
 	}
 }
 
 // Start launches the hub event loop in a background goroutine.
 // Safe to call more than once; ServeHTTP calls it automatically.
 func (h *Hub) Start() {
-	select {
-	case <-h.done:
-		return
-	default:
-	}
-	h.startOnce.Do(func() {
-		go h.runLoop()
-	})
+	h.startOnce.Do(func() { go h.runLoop() })
 }
 
-// Run processes register/unregister/broadcast until Close.
+// Run delivers broadcasts until Close.
 // If the loop is already running (Start or ServeHTTP), Run waits until Close.
 func (h *Hub) Run() {
-	started := false
-	h.startOnce.Do(func() {
-		started = true
-		h.runLoop()
-	})
-	if !started {
-		<-h.done
-	}
+	h.startOnce.Do(h.runLoop)
+	<-h.done
 }
 
 func (h *Hub) runLoop() {
@@ -216,22 +198,26 @@ func (h *Hub) runLoop() {
 		select {
 		case <-h.done:
 			return
-		case c := <-h.register:
-			h.mu.Lock()
-			h.clients[c] = struct{}{}
-			h.mu.Unlock()
-		case c := <-h.unregister:
-			h.removeClient(c)
 		case env := <-h.broadcast:
 			h.dispatch(env)
 		}
 	}
 }
 
-// Close stops the hub loop. Clients should be closed by their handlers.
-// Register and unregister do not hang after Close.
+// Close stops the hub and disconnects every client with a "going away" close
+// frame. http.Server.Shutdown does not do that: it no longer knows upgraded
+// connections. New clients are refused. Safe to call more than once.
 func (h *Hub) Close() {
-	h.closeOnce.Do(func() { close(h.done) })
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return
+	}
+	h.closed = true
+	close(h.done)
+	for c := range h.clients {
+		c.stop()
+	}
 }
 
 // Broadcast sends data to every connected client.
@@ -267,36 +253,36 @@ func (h *Hub) ServeHTTP(c *gin.Context) {
 		return
 	}
 	client := newClient(h, conn)
+	if !h.add(client) {
+		conn.CloseGracefully(websocket.CloseGoingAway, "server closing")
+		return
+	}
 	if room := strings.TrimSpace(c.Query("room")); room != "" {
 		client.Join(room)
-	}
-	select {
-	case h.register <- client:
-	case <-h.done:
-		_ = conn.Close()
-		return
 	}
 	go client.writePump()
 	client.readPump()
 }
 
-func (h *Hub) removeClient(c *Client) {
+// add registers c, or returns false when the hub is closed.
+func (h *Hub) add(c *Client) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if _, ok := h.clients[c]; !ok {
-		return
+	if h.closed {
+		return false
 	}
+	h.clients[c] = struct{}{}
+	return true
+}
+
+func (h *Hub) remove(c *Client) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	delete(h.clients, c)
 	for room := range c.rooms {
-		if m, ok := h.rooms[room]; ok {
-			delete(m, c)
-			if len(m) == 0 {
-				delete(h.rooms, room)
-			}
-		}
+		h.leaveLocked(c, room)
 	}
-	close(c.send)
-	_ = c.conn.Close()
+	c.stop()
 }
 
 func (h *Hub) dispatch(env Envelope) {
@@ -304,26 +290,19 @@ func (h *Hub) dispatch(env Envelope) {
 	defer h.mu.RUnlock()
 	targets := h.clients
 	if env.Room != "" {
-		targets = nil
-		if m, ok := h.rooms[env.Room]; ok {
-			targets = make(map[*Client]struct{}, len(m))
-			for c := range m {
-				targets[c] = struct{}{}
-			}
-		}
+		targets = h.rooms[env.Room]
 	}
 	for c := range targets {
-		select {
-		case c.send <- env.Data:
-		default:
-			// Slow consumer: drop this message rather than block the hub.
-		}
+		c.Send(env.Data)
 	}
 }
 
 func (h *Hub) joinRoom(c *Client, room string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if _, ok := h.clients[c]; !ok {
+		return // disconnected: nothing would remove it from the room again
+	}
 	m, ok := h.rooms[room]
 	if !ok {
 		m = make(map[*Client]struct{})
@@ -336,6 +315,10 @@ func (h *Hub) joinRoom(c *Client, room string) {
 func (h *Hub) leaveRoom(c *Client, room string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.leaveLocked(c, room)
+}
+
+func (h *Hub) leaveLocked(c *Client, room string) {
 	if m, ok := h.rooms[room]; ok {
 		delete(m, c)
 		if len(m) == 0 {
@@ -349,15 +332,20 @@ func (h *Hub) leaveRoom(c *Client, room string) {
 type Client struct {
 	hub   *Hub
 	conn  *Conn
-	send  chan []byte
+	send  chan []byte // never closed: Send may run at any time
+	done  chan struct{}
+	stop  func()              // closes done; safe to call more than once
 	rooms map[string]struct{} // guarded by hub.mu
 }
 
 func newClient(h *Hub, conn *Conn) *Client {
+	done := make(chan struct{})
 	return &Client{
 		hub:   h,
 		conn:  conn,
 		send:  make(chan []byte, resolveSendBuf(h.opts)),
+		done:  done,
+		stop:  sync.OnceFunc(func() { close(done) }),
 		rooms: make(map[string]struct{}),
 	}
 }
@@ -376,22 +364,18 @@ func (c *Client) Leave(room string) {
 	c.hub.leaveRoom(c, room)
 }
 
-// Send queues an outbound message (non-blocking; drops if full).
+// Send queues an outbound message. It never blocks: the message is dropped when
+// the client is too slow to keep up or already gone.
 func (c *Client) Send(data []byte) {
 	select {
+	case <-c.done:
 	case c.send <- data:
 	default:
 	}
 }
 
 func (c *Client) readPump() {
-	defer func() {
-		select {
-		case c.hub.unregister <- c:
-		case <-c.hub.done:
-			c.hub.removeClient(c)
-		}
-	}()
+	defer c.hub.remove(c)
 	opts := c.hub.opts
 	c.conn.SetReadLimit(resolveMaxMsg(opts))
 	_ = c.conn.SetReadDeadline(time.Now().Add(resolvePongWait(opts)))
@@ -434,12 +418,11 @@ func (c *Client) writePump() {
 	}()
 	for {
 		select {
-		case msg, ok := <-c.send:
+		case <-c.done:
+			c.conn.CloseGracefully(websocket.CloseGoingAway, "")
+			return
+		case msg := <-c.send:
 			_ = c.conn.SetWriteDeadline(time.Now().Add(resolveWriteWait(opts)))
-			if !ok {
-				_ = c.conn.WriteMessage(websocket.CloseMessage, []byte{})
-				return
-			}
 			if err := c.conn.WriteMessage(websocket.TextMessage, msg); err != nil {
 				return
 			}

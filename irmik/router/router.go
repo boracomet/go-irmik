@@ -9,11 +9,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
-	"net/http/httptest"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
+	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,6 +25,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"gopkg.in/yaml.v3"
 
+	"github.com/boracomet/go-irmik/internal/httpx"
 	"github.com/boracomet/go-irmik/irmik/cache"
 	"github.com/boracomet/go-irmik/irmik/meta"
 	"github.com/boracomet/go-irmik/irmik/middleware"
@@ -35,7 +39,35 @@ import (
 // params) onto a detached gin.Context and calls the same Loader. Loaders must
 // be safe to re-run that way: do not depend on the live ResponseWriter, and
 // treat missing session/auth gin keys as anonymous. Per-user ISR is unsupported.
+// The build (App.Export) calls loaders the same way.
+//
+// Return ErrNotFound (or an error that wraps it) to answer 404. Any other error
+// is logged and answered with a generic 500.
 type Loader func(c *gin.Context) (any, error)
+
+// ErrNotFound makes the router answer 404 when a Loader returns it. Errors of
+// other packages work too when they have a "NotFound() bool" method, as
+// content.NotFoundError does.
+var ErrNotFound error = notFoundError{}
+
+type notFoundError struct{}
+
+func (notFoundError) Error() string  { return "router: not found" }
+func (notFoundError) NotFound() bool { return true }
+
+func isNotFound(err error) bool {
+	nf, ok := errors.AsType[interface {
+		error
+		NotFound() bool
+	}](err)
+	return ok && nf.NotFound()
+}
+
+// revalidateTimeout bounds one background ISR render.
+const revalidateTimeout = 30 * time.Second
+
+// notFoundPage is the optional template under AppDir for 404 responses.
+const notFoundPage = "not-found.html"
 
 // Route is a discovered page route under app/.
 type Route struct {
@@ -84,8 +116,8 @@ func FilePathToGin(relDir string) string {
 		}
 		if strings.HasPrefix(p, "[") && strings.HasSuffix(p, "]") {
 			inner := p[1 : len(p)-1]
-			if strings.HasPrefix(inner, "...") {
-				out = append(out, "*"+strings.TrimPrefix(inner, "..."))
+			if after, ok := strings.CutPrefix(inner, "..."); ok {
+				out = append(out, "*"+after)
 			} else {
 				out = append(out, ":"+inner)
 			}
@@ -145,15 +177,11 @@ func Discover(appDir string) ([]Route, error) {
 			pageMeta = m
 			metaFilePath = metaPath
 		}
-		layouts, err := collectLayouts(appDir, dir)
-		if err != nil {
-			return err
-		}
 		routes = append(routes, Route{
 			URLPath:     urlPath,
 			RelDir:      filepath.ToSlash(rel),
 			PageFile:    path,
-			LayoutFiles: layouts,
+			LayoutFiles: collectLayouts(appDir, dir),
 			MetaFile:    metaFilePath,
 			Meta:        pageMeta,
 		})
@@ -195,7 +223,7 @@ func loadMeta(path string) (meta.PageMeta, error) {
 }
 
 // collectLayouts returns layout.html paths from app root down to pageDir (root first).
-func collectLayouts(appDir, pageDir string) ([]string, error) {
+func collectLayouts(appDir, pageDir string) []string {
 	appDir = filepath.Clean(appDir)
 	pageDir = filepath.Clean(pageDir)
 
@@ -212,10 +240,7 @@ func collectLayouts(appDir, pageDir string) ([]string, error) {
 		}
 		cur = parent
 	}
-	// dirs are leaf → root; reverse to root → leaf
-	for i, j := 0, len(dirs)-1; i < j; i, j = i+1, j-1 {
-		dirs[i], dirs[j] = dirs[j], dirs[i]
-	}
+	slices.Reverse(dirs) // leaf → root becomes root → leaf
 
 	var layouts []string
 	for _, d := range dirs {
@@ -224,7 +249,7 @@ func collectLayouts(appDir, pageDir string) ([]string, error) {
 			layouts = append(layouts, lp)
 		}
 	}
-	return layouts, nil
+	return layouts
 }
 
 // Options configures router mounting.
@@ -241,10 +266,12 @@ type Options struct {
 
 // Router holds discovered routes and serves them.
 type Router struct {
-	opts     Options
+	opts   Options
+	engine *gin.Engine // set by Mount; background renders need one for their context
+
+	mu       sync.RWMutex // guards routes, opts.Loaders and inflight
 	routes   []Route
-	mu       sync.Mutex
-	inflight map[string]bool // ISR revalidate keys
+	inflight map[string]time.Time // ISR key → start of the running revalidation
 }
 
 // New discovers routes but does not bind Gin yet.
@@ -255,9 +282,9 @@ func New(opts Options) (*Router, error) {
 	if opts.Locale == "" {
 		opts.Locale = "en"
 	}
-	if opts.Loaders == nil {
-		opts.Loaders = map[string]Loader{}
-	}
+	loaders := make(map[string]Loader, len(opts.Loaders))
+	maps.Copy(loaders, opts.Loaders)
+	opts.Loaders = loaders
 	routes, err := Discover(opts.AppDir)
 	if err != nil {
 		return nil, err
@@ -265,43 +292,128 @@ func New(opts Options) (*Router, error) {
 	return &Router{
 		opts:     opts,
 		routes:   routes,
-		inflight: map[string]bool{},
+		inflight: map[string]time.Time{},
 	}, nil
 }
 
 // Routes returns discovered routes.
 func (r *Router) Routes() []Route {
-	return append([]Route(nil), r.routes...)
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return slices.Clone(r.routes)
+}
+
+// current returns the latest version of rt. Reload in development replaces the
+// route list, so a changed _meta.yaml or a new layout applies without a restart.
+func (r *Router) current(rt Route) Route {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, cand := range r.routes {
+		if cand.URLPath == rt.URLPath {
+			return cand
+		}
+	}
+	return rt
+}
+
+func (r *Router) loader(pattern string) Loader {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.opts.Loaders[pattern]
 }
 
 // RegisterLoader attaches a data loader for a Gin path pattern.
 func (r *Router) RegisterLoader(pattern string, loader Loader) {
-	if r.opts.Loaders == nil {
-		r.opts.Loaders = map[string]Loader{}
-	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.opts.Loaders[pattern] = loader
 }
 
-// Mount registers GET handlers for all discovered routes on engine.
+// Mount registers GET and HEAD handlers for all discovered routes on engine.
+// Files in PublicDir are served under /public and, when no route matches, at
+// the site root.
+//
+// When AppDir has a not-found.html, it also becomes the engine's NoRoute page;
+// call engine.NoRoute after Mount to use your own handler.
 func (r *Router) Mount(engine *gin.Engine) {
+	r.engine = engine
 	// Serve public/ and out/ static assets when configured.
 	if r.opts.PublicDir != "" {
 		if st, err := os.Stat(r.opts.PublicDir); err == nil && st.IsDir() {
 			engine.StaticFS("/public", gin.Dir(r.opts.PublicDir, false))
-			// Also map root-level static files via NoRoute fallback is handled per-mode.
 		}
 	}
 
-	for i := range r.routes {
-		rt := r.routes[i]
+	engine.Use(r.serveRootFile)
+
+	for _, rt := range r.Routes() {
 		h := r.handler(rt)
 		engine.GET(rt.URLPath, h)
 		engine.HEAD(rt.URLPath, h)
 	}
+	if _, ok := r.notFoundFile(); ok {
+		engine.NoRoute(r.serveNotFound)
+	}
 }
 
-func (r *Router) handler(rt Route) gin.HandlerFunc {
+// serveRootFile answers paths that no route matches with a file from PublicDir
+// or OutDir: /favicon.ico or /style.css from public/, /sitemap.xml and
+// /robots.txt from the build. The build copies public/ to the root of OutDir, so
+// the same URLs work when OutDir is hosted without Go.
+func (r *Router) serveRootFile(c *gin.Context) {
+	m := c.Request.Method
+	if c.FullPath() != "" || (m != http.MethodGet && m != http.MethodHead) {
+		return
+	}
+	p := c.Request.URL.Path
+	if strings.HasSuffix(p, ".html") || strings.Contains(p, "/.") && !strings.HasPrefix(p, "/.well-known/") {
+		return
+	}
+	for _, dir := range []string{r.opts.PublicDir, r.opts.OutDir} {
+		if dir == "" {
+			continue
+		}
+		file, ok := safeJoin(dir, p)
+		if !ok {
+			return
+		}
+		if st, err := os.Stat(file); err == nil && st.Mode().IsRegular() {
+			c.File(file)
+			c.Abort()
+			return
+		}
+	}
+}
+
+func (r *Router) notFoundFile() (string, bool) {
+	p := filepath.Join(r.opts.AppDir, notFoundPage)
+	st, err := os.Stat(p)
+	return p, err == nil && !st.IsDir()
+}
+
+// serveNotFound writes the 404 page: app/not-found.html inside the root layout
+// for browsers, plain text otherwise.
+func (r *Router) serveNotFound(c *gin.Context) {
+	page, ok := r.notFoundFile()
+	if ok && r.opts.Renderer != nil && c.NegotiateFormat(gin.MIMEHTML, gin.MIMEPlain, gin.MIMEJSON) == gin.MIMEHTML {
+		body, err := r.opts.Renderer.RenderToBytes(page, collectLayouts(r.opts.AppDir, r.opts.AppDir), render.Data{
+			Meta: meta.PageMeta{Mode: meta.ModeSSR, NoIndex: true},
+			Path: c.Request.URL.Path,
+		})
+		if err == nil {
+			writeHTML(c, http.StatusNotFound, htmlType, body)
+			return
+		}
+		slog.Error("irmik: render not-found page", "err", err)
+	}
+	c.String(http.StatusNotFound, "404 page not found")
+}
+
+const htmlType = "text/html; charset=utf-8"
+
+func (r *Router) handler(mounted Route) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		rt := r.current(mounted)
 		switch rt.Meta.Mode {
 		case meta.ModeStatic:
 			r.serveStatic(c, rt)
@@ -309,9 +421,7 @@ func (r *Router) handler(rt Route) gin.HandlerFunc {
 			r.serveSSG(c, rt)
 		case meta.ModeISR:
 			r.serveISR(c, rt)
-		case meta.ModeCSR:
-			r.serveCSR(c, rt)
-		default: // SSR
+		default: // SSR, and CSR: its page.html is a thin shell with islands
 			r.serveSSR(c, rt)
 		}
 	}
@@ -320,50 +430,45 @@ func (r *Router) handler(rt Route) gin.HandlerFunc {
 func (r *Router) serveSSR(c *gin.Context, rt Route) {
 	body, err := r.renderRoute(c, rt)
 	if err != nil {
-		renderFail(c, err)
+		r.renderFail(c, err)
 		return
 	}
-	writeHTML(c, http.StatusOK, "text/html; charset=utf-8", body)
-}
-
-func (r *Router) serveCSR(c *gin.Context, rt Route) {
-	// Prefer page.html if present (discovered routes always have page.html);
-	// render normally — CSR pages typically are thin shells with islands.
-	body, err := r.renderRoute(c, rt)
-	if err != nil {
-		renderFail(c, err)
-		return
-	}
-	writeHTML(c, http.StatusOK, "text/html; charset=utf-8", body)
+	writeHTML(c, http.StatusOK, htmlType, body)
 }
 
 func (r *Router) serveStatic(c *gin.Context, rt Route) {
-	if path := r.outFileFor(rt, c); path != "" {
-		if raw, err := os.ReadFile(path); err == nil {
-			c.Data(http.StatusOK, "text/html; charset=utf-8", raw)
-			return
-		}
+	if r.serveBuilt(c) {
+		return
 	}
 	// Fallback: public mirror or live render.
 	if r.opts.PublicDir != "" {
-		if cand, ok := safeJoin(r.opts.PublicDir, staticRel(rt, c)); ok {
-			if st, err := os.Stat(cand); err == nil && !st.IsDir() {
-				if raw, err := os.ReadFile(cand); err == nil {
-					c.Data(http.StatusOK, "text/html; charset=utf-8", raw)
-					return
-				}
+		if cand, ok := safeJoin(r.opts.PublicDir, staticRel(c)); ok {
+			if raw, err := os.ReadFile(cand); err == nil {
+				writeTaggedHTML(c, raw, htmlType)
+				return
 			}
 		}
 	}
 	r.serveSSR(c, rt)
 }
 
+// serveBuilt answers with the file `irmik build` wrote to OutDir, if any.
+func (r *Router) serveBuilt(c *gin.Context) bool {
+	file := r.outFileFor(c)
+	if file == "" {
+		return false
+	}
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		return false
+	}
+	writeTaggedHTML(c, raw, htmlType)
+	return true
+}
+
 func (r *Router) serveSSG(c *gin.Context, rt Route) {
-	if path := r.outFileFor(rt, c); path != "" {
-		if raw, err := os.ReadFile(path); err == nil {
-			c.Data(http.StatusOK, "text/html; charset=utf-8", raw)
-			return
-		}
+	if r.serveBuilt(c) {
+		return
 	}
 	// Fallback to live render when out/ missing (e.g. before first build).
 	r.serveSSR(c, rt)
@@ -395,31 +500,34 @@ func (r *Router) serveISR(c *gin.Context, rt Route) {
 			r.revalidateAsync(key, rt, c)
 			return
 		}
-	case errors.Is(err, cache.ErrMiss):
-		// miss
-	default:
-		if err != nil && !errors.Is(err, cache.ErrMiss) {
-			// cache error: degrade to SSR
-			r.serveSSR(c, rt)
-			return
-		}
+	case !errors.Is(err, cache.ErrMiss):
+		slog.Warn("irmik: isr cache read", "err", err, "path", c.Request.URL.Path)
+		r.serveSSR(c, rt)
+		return
 	}
 
 	body, err := r.renderRoute(c, rt)
 	if err != nil {
-		renderFail(c, err)
+		r.renderFail(c, err)
 		return
 	}
-	_ = r.opts.Cache.Set(ctx, key, r.isrEntry(body, rt.Meta.Revalidate))
-	writeCachedHTML(c, body, "text/html; charset=utf-8", "MISS")
+	if err := r.opts.Cache.Set(ctx, key, r.isrEntry(body, rt.Meta.Revalidate)); err != nil {
+		slog.Warn("irmik: isr cache write", "err", err, "path", c.Request.URL.Path)
+	}
+	writeCachedHTML(c, body, htmlType, "MISS")
 }
 
-// writeCachedHTML sets weak ETag + X-Cache and honors If-None-Match → 304.
+// writeCachedHTML is writeTaggedHTML plus the X-Cache status.
 func writeCachedHTML(c *gin.Context, body []byte, ct, cacheStatus string) {
+	c.Header("X-Cache", cacheStatus)
+	writeTaggedHTML(c, body, ct)
+}
+
+// writeTaggedHTML sets a weak ETag and honors If-None-Match → 304.
+func writeTaggedHTML(c *gin.Context, body []byte, ct string) {
 	etag := weakETag(body)
 	c.Header("ETag", etag)
-	c.Header("X-Cache", cacheStatus)
-	if noneMatch := c.GetHeader("If-None-Match"); noneMatch != "" && noneMatch == etag {
+	if httpx.ETagMatches(c.GetHeader("If-None-Match"), etag) {
 		c.Status(http.StatusNotModified)
 		return
 	}
@@ -427,9 +535,6 @@ func writeCachedHTML(c *gin.Context, body []byte, ct, cacheStatus string) {
 }
 
 func writeHTML(c *gin.Context, status int, ct string, body []byte) {
-	if ct == "" {
-		ct = "text/html; charset=utf-8"
-	}
 	c.Header("Content-Type", ct)
 	c.Header("Content-Length", strconv.Itoa(len(body)))
 	if c.Request.Method == http.MethodHead {
@@ -439,7 +544,11 @@ func writeHTML(c *gin.Context, status int, ct string, body []byte) {
 	c.Data(status, ct, body)
 }
 
-func renderFail(c *gin.Context, err error) {
+func (r *Router) renderFail(c *gin.Context, err error) {
+	if isNotFound(err) {
+		r.serveNotFound(c)
+		return
+	}
 	rid := middleware.GetRequestID(c)
 	slog.Error("irmik: render error",
 		"err", err,
@@ -465,57 +574,102 @@ func (r *Router) isrEntry(body []byte, revalidate time.Duration) cache.Entry {
 	now := time.Now()
 	return cache.Entry{
 		Body:        bytes.Clone(body),
-		ContentType: "text/html; charset=utf-8",
+		ContentType: htmlType,
 		StaleAt:     now.Add(revalidate),
 		ExpiresAt:   now.Add(revalidate * 2), // soft expiry after 2× TTL
 	}
 }
 
+// revalidateAsync re-renders a stale page in the background. One render per key
+// runs at a time. A render that ignores its context and outlives
+// revalidateTimeout no longer blocks the next attempt.
 func (r *Router) revalidateAsync(key string, rt Route, src *gin.Context) {
+	start := time.Now()
 	r.mu.Lock()
-	if r.inflight[key] {
+	if began, busy := r.inflight[key]; busy && start.Sub(began) < revalidateTimeout {
 		r.mu.Unlock()
 		return
 	}
-	r.inflight[key] = true
+	r.inflight[key] = start
 	r.mu.Unlock()
 
-	req := cloneRequestForRevalidate(src)
-	params := append(gin.Params(nil), src.Params...)
+	// Same URL, query, headers and params as the live GET, without its
+	// ResponseWriter or its soon-cancelled context.
+	ctx, cancel := context.WithTimeout(context.Background(), revalidateTimeout)
+	req := src.Request.Clone(ctx)
+	req.Method = http.MethodGet
+	params := slices.Clone(src.Params)
 
 	go func() {
+		defer cancel()
 		defer func() {
+			// No recovery middleware here: a loader panic would end the process.
+			if p := recover(); p != nil {
+				slog.Error("irmik: isr revalidate panic", "panic", p, "path", req.URL.Path, "stack", string(debug.Stack()))
+			}
 			r.mu.Lock()
-			delete(r.inflight, key)
+			if r.inflight[key].Equal(start) {
+				delete(r.inflight, key)
+			}
 			r.mu.Unlock()
 		}()
-		gc, _ := gin.CreateTestContext(httptest.NewRecorder())
-		gc.Request = req
-		gc.Params = params
-		body, err := r.renderRoute(gc, rt)
+		body, err := r.renderDetached(req, params, rt)
+		switch {
+		case isNotFound(err):
+			err = r.opts.Cache.Delete(ctx, key) // the page is gone; stop serving it
+		case err == nil:
+			err = r.opts.Cache.Set(ctx, key, r.isrEntry(body, rt.Meta.Revalidate))
+		}
 		if err != nil {
 			slog.Error("irmik: isr revalidate", "err", err, "path", req.URL.Path)
-			return
 		}
-		_ = r.opts.Cache.Set(req.Context(), key, r.isrEntry(body, rt.Meta.Revalidate))
 	}()
 }
 
-// cloneRequestForRevalidate copies the live GET so background ISR uses the same
-// loader path (URL, query, headers, params) without the original ResponseWriter
-// or a cancelled client context.
-func cloneRequestForRevalidate(c *gin.Context) *http.Request {
-	req := c.Request.Clone(context.Background())
-	req.Method = http.MethodGet
-	return req
+// renderDetached renders rt for req outside of a live request.
+func (r *Router) renderDetached(req *http.Request, params gin.Params, rt Route) ([]byte, error) {
+	engine := r.engine
+	if engine == nil { // not mounted, as in a build
+		engine = gin.New()
+	}
+	c := gin.CreateTestContextOnly(&discardWriter{}, engine)
+	c.Request = req
+	c.Params = params
+	return r.renderRoute(c, rt)
 }
+
+// RenderPath renders rt for a concrete path with its loader, as a GET request
+// for that path would. The build uses it to export pages.
+func (r *Router) RenderPath(ctx context.Context, rt Route, urlPath string, params map[string]string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, (&url.URL{Path: urlPath}).EscapedPath(), nil)
+	if err != nil {
+		return nil, err
+	}
+	ps := make(gin.Params, 0, len(params))
+	for k, v := range params {
+		ps = append(ps, gin.Param{Key: k, Value: v})
+	}
+	return r.renderDetached(req, ps, rt)
+}
+
+// discardWriter is the ResponseWriter of detached renders.
+type discardWriter struct{ h http.Header }
+
+func (w *discardWriter) Header() http.Header {
+	if w.h == nil {
+		w.h = http.Header{}
+	}
+	return w.h
+}
+func (*discardWriter) Write(b []byte) (int, error) { return len(b), nil }
+func (*discardWriter) WriteHeader(int)             {}
 
 func (r *Router) renderRoute(c *gin.Context, rt Route) ([]byte, error) {
 	if r.opts.Renderer == nil {
 		return nil, fmt.Errorf("router: renderer is nil")
 	}
 	var data any
-	if loader, ok := r.opts.Loaders[rt.URLPath]; ok && loader != nil {
+	if loader := r.loader(rt.URLPath); loader != nil {
 		var err error
 		data, err = loader(c)
 		if err != nil {
@@ -534,11 +688,11 @@ func (r *Router) renderRoute(c *gin.Context, rt Route) ([]byte, error) {
 	})
 }
 
-func (r *Router) outFileFor(rt Route, c *gin.Context) string {
+func (r *Router) outFileFor(c *gin.Context) string {
 	if r.opts.OutDir == "" {
 		return ""
 	}
-	rel := staticRel(rt, c)
+	rel := staticRel(c)
 	// Prefer path/index.html for directories.
 	rels := []string{rel}
 	if !strings.HasSuffix(rel, ".html") {
@@ -576,20 +730,16 @@ func safeJoin(root, rel string) (string, bool) {
 	return full, true
 }
 
-func staticRel(rt Route, c *gin.Context) string {
-	path := c.Request.URL.Path
-	if path == "" || path == "/" {
-		return "/index.html"
+func staticRel(c *gin.Context) string {
+	if p := c.Request.URL.Path; p != "" && p != "/" {
+		return p
 	}
-	if strings.Contains(rt.URLPath, ":") || strings.Contains(rt.URLPath, "*") {
-		return path
-	}
-	return path
+	return "/index.html"
 }
 
 func contentType(e cache.Entry) string {
 	if e.ContentType != "" {
 		return e.ContentType
 	}
-	return "text/html; charset=utf-8"
+	return htmlType
 }

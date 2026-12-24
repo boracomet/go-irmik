@@ -46,6 +46,7 @@ package island
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"html/template"
@@ -72,6 +73,9 @@ type Options struct {
 	PublicPath string
 	// Ext is the source extension used for dev URLs (default ".tsx").
 	Ext string
+	// AllowMissingManifest makes New succeed in production before the islands
+	// are built. Islands then render their mount node without scripts.
+	AllowMissingManifest bool
 }
 
 // OptionsFromConfig maps config.IslandsConfig into Options.
@@ -108,6 +112,9 @@ func New(opts Options) (*Manager, error) {
 	}
 	manifest, _, err := LoadManifestFromOutDir(opts.OutDir)
 	if err != nil {
+		if opts.AllowMissingManifest && errors.Is(err, ErrNoManifest) {
+			return m, nil
+		}
 		return nil, err
 	}
 	m.manifest = manifest
@@ -257,14 +264,17 @@ func (m *Manager) Runtime() template.HTML {
 func (m *Manager) assetTags(name string) (template.HTML, error) {
 	if m.opts.Dev {
 		src := m.devEntryURL(name)
-		return template.HTML(`<script type="module" src="` + html.EscapeString(src) + `"></script>`), nil
+		return m.refreshPreamble() + template.HTML(`<script type="module" src="`+html.EscapeString(src)+`"></script>`), nil
 	}
 
 	m.mu.RLock()
 	manifest := m.manifest
 	m.mu.RUnlock()
 	if manifest == nil {
-		return "", fmt.Errorf("island: production manifest not loaded")
+		if m.opts.AllowMissingManifest {
+			return "", nil
+		}
+		return "", ErrNoManifest
 	}
 	js, css, err := manifest.EntryAssets(name)
 	if err != nil {
@@ -280,6 +290,20 @@ func (m *Manager) assetTags(name string) (template.HTML, error) {
 	b.WriteString(html.EscapeString(m.publicURL(js)))
 	b.WriteString(`"></script>`)
 	return template.HTML(b.String()), nil
+}
+
+// refreshPreamble sets up React Refresh before the island script runs. Vite
+// adds it to HTML it serves itself; @vitejs/plugin-react throws without it and
+// edits then do not update the page. Only the first one on a page has effect.
+func (m *Manager) refreshPreamble() template.HTML {
+	if m.opts.Ext != ".tsx" && m.opts.Ext != ".jsx" {
+		return ""
+	}
+	src, _ := json.Marshal(m.opts.DevServer + "/@react-refresh") // a string always marshals
+	return template.HTML(`<script type="module">import R from ` + string(src) + `;` +
+		`if(!window.__vite_plugin_react_preamble_installed__){R.injectIntoGlobalHook(window);` +
+		`window.$RefreshReg$=()=>{};window.$RefreshSig$=()=>(type)=>type;` +
+		`window.__vite_plugin_react_preamble_installed__=true}</script>`)
 }
 
 func (m *Manager) devEntryURL(name string) string {

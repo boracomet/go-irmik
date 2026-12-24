@@ -2,7 +2,9 @@ package middleware
 
 import (
 	"fmt"
+	"maps"
 	"net"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -16,7 +18,8 @@ type RateLimitConfig struct {
 	RPS float64
 	// Burst is the maximum bucket size (default: max(1, 2*RPS)).
 	Burst float64
-	// KeyFunc extracts the client key; default uses ClientIP (trusted-proxy aware via Gin).
+	// KeyFunc extracts the client key. The default is ClientIP (trusted-proxy
+	// aware via Gin), with IPv6 addresses grouped by /64.
 	KeyFunc func(*gin.Context) string
 	// Skip when true, request is not limited.
 	Skip func(*gin.Context) bool
@@ -45,13 +48,7 @@ func RateLimit(cfg RateLimitConfig) gin.HandlerFunc {
 	}
 	keyFn := cfg.KeyFunc
 	if keyFn == nil {
-		keyFn = func(c *gin.Context) string {
-			ip := c.ClientIP()
-			if ip == "" {
-				ip = "unknown"
-			}
-			return ip
-		}
+		keyFn = clientKey
 	}
 
 	lim := newTokenLimiter(cfg.RPS, cfg.Burst)
@@ -60,9 +57,8 @@ func RateLimit(cfg RateLimitConfig) gin.HandlerFunc {
 			c.Next()
 			return
 		}
-		key := keyFn(c)
-		if !lim.Allow(key) {
-			writeTooManyRequests(c)
+		if ok, wait := lim.Allow(keyFn(c)); !ok {
+			writeTooManyRequests(c, wait)
 			return
 		}
 		c.Next()
@@ -90,11 +86,19 @@ func LoginRateLimit(opts ...RateLimitConfig) gin.HandlerFunc {
 	return RateLimit(cfg)
 }
 
+const (
+	sweepInterval = time.Minute
+	// maxBuckets bounds the limiter's memory at roughly 10 MB.
+	maxBuckets = 100_000
+)
+
 type tokenLimiter struct {
-	rps   float64
-	burst float64
-	mu    sync.Mutex
-	m     map[string]*tokenBucket
+	rps       float64
+	burst     float64
+	max       int
+	mu        sync.Mutex
+	m         map[string]*tokenBucket
+	nextSweep time.Time
 }
 
 type tokenBucket struct {
@@ -106,42 +110,81 @@ func newTokenLimiter(rps, burst float64) *tokenLimiter {
 	return &tokenLimiter{
 		rps:   rps,
 		burst: burst,
+		max:   maxBuckets,
 		m:     make(map[string]*tokenBucket),
 	}
 }
 
-func (l *tokenLimiter) Allow(key string) bool {
+// Allow takes a token for key. When there is none, it returns how long to wait
+// for the next one.
+func (l *tokenLimiter) Allow(key string) (bool, time.Duration) {
 	now := time.Now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
+	if !now.Before(l.nextSweep) {
+		l.nextSweep = now.Add(sweepInterval)
+		l.sweepLocked(now)
+	}
 	b, ok := l.m[key]
 	if !ok {
-		l.m[key] = &tokenBucket{tokens: l.burst - 1, last: now}
-		if len(l.m) > 10_000 {
-			l.gcLocked(now)
+		if len(l.m) >= l.max {
+			l.evictLocked()
 		}
-		return true
+		b = &tokenBucket{tokens: l.burst}
+		l.m[key] = b
+	} else {
+		b.tokens = l.refilled(b, now)
 	}
-	elapsed := now.Sub(b.last).Seconds()
 	b.last = now
-	b.tokens += elapsed * l.rps
-	if b.tokens > l.burst {
-		b.tokens = l.burst
-	}
 	if b.tokens < 1 {
-		return false
+		return false, time.Duration((1 - b.tokens) / l.rps * float64(time.Second))
 	}
 	b.tokens--
-	return true
+	return true, 0
 }
 
-func (l *tokenLimiter) gcLocked(now time.Time) {
-	for k, b := range l.m {
-		if now.Sub(b.last) > 10*time.Minute {
-			delete(l.m, k)
+func (l *tokenLimiter) refilled(b *tokenBucket, now time.Time) float64 {
+	return min(l.burst, b.tokens+now.Sub(b.last).Seconds()*l.rps)
+}
+
+// sweepLocked drops full buckets. A new bucket starts full too, so forgetting
+// them changes nothing for the client.
+func (l *tokenLimiter) sweepLocked(now time.Time) {
+	maps.DeleteFunc(l.m, func(_ string, b *tokenBucket) bool {
+		return l.refilled(b, now) >= l.burst
+	})
+}
+
+// evictLocked makes room when more clients are active than max. Which buckets
+// go is arbitrary; those clients start over with a full one.
+func (l *tokenLimiter) evictLocked() {
+	n := l.max/10 + 1
+	for k := range l.m {
+		delete(l.m, k)
+		if n--; n == 0 {
+			return
 		}
 	}
+}
+
+// clientKey is the client IP, with IPv6 addresses cut to their /64. One
+// customer usually gets a whole /64, so limiting single addresses would let
+// them switch to a new one for every request.
+func clientKey(c *gin.Context) string {
+	ip := c.ClientIP()
+	addr, err := netip.ParseAddr(ip)
+	if err != nil {
+		if ip == "" {
+			return "unknown"
+		}
+		return ip
+	}
+	addr = addr.Unmap().WithZone("")
+	if addr.Is4() {
+		return addr.String()
+	}
+	return netip.PrefixFrom(addr, 64).Masked().String()
 }
 
 // ParseTrustedProxies validates CIDR/IP strings for gin.Engine.SetTrustedProxies.

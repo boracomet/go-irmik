@@ -1,6 +1,7 @@
 package migrate_test
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -73,7 +74,7 @@ func TestUpDownStatusSteps(t *testing.T) {
 		t.Fatalf("status after Up = %+v, want version=2 clean", st)
 	}
 
-	if err := m.Up(); err != migrate.ErrNoChange {
+	if err := m.Up(); !errors.Is(err, migrate.ErrNoChange) {
 		t.Fatalf("second Up = %v, want ErrNoChange", err)
 	}
 

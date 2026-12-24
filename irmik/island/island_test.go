@@ -2,6 +2,7 @@ package island
 
 import (
 	"encoding/json"
+	"errors"
 	"html/template"
 	"os"
 	"path/filepath"
@@ -95,6 +96,9 @@ func TestRenderDev(t *testing.T) {
 	if !strings.Contains(s, `src="http://localhost:5173/islands/Counter.tsx"`) {
 		t.Fatalf("missing dev script: %s", s)
 	}
+	if i := strings.Index(s, "/@react-refresh"); i < 0 || i > strings.Index(s, "Counter.tsx") {
+		t.Fatalf("React Refresh must be set up before the island: %s", s)
+	}
 	rt := string(mgr.Runtime())
 	if !strings.Contains(rt, "/@vite/client") {
 		t.Fatalf("runtime = %s", rt)
@@ -186,5 +190,38 @@ func TestEncodePropsEscapes(t *testing.T) {
 	if strings.Contains(s, `'`) && !strings.Contains(s, "&#39;") {
 		// raw single quote must not appear unescaped in attribute body
 		t.Fatalf("unescaped quote in %q", s)
+	}
+}
+
+// Before `npm run build` a production page used to load its scripts from
+// http://localhost:5173.
+func TestProductionWithoutManifest(t *testing.T) {
+	opts := Options{Enabled: true, OutDir: t.TempDir(), DevServer: "http://localhost:5173"}
+	if _, err := New(opts); !errors.Is(err, ErrNoManifest) {
+		t.Fatalf("New = %v, want ErrNoManifest", err)
+	}
+	opts.AllowMissingManifest = true
+	mgr, err := New(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	html, err := mgr.Render("Counter", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := string(html); !strings.Contains(s, `data-island="Counter"`) || strings.Contains(s, "<script") {
+		t.Fatalf("html = %s", s)
+	}
+}
+
+func TestEntryAssetsImportCycle(t *testing.T) {
+	m := Manifest{
+		"islands/A.tsx": {File: "a.js", IsEntry: true, CSS: []string{"a.css"}, Imports: []string{"_b.js"}},
+		"_b.js":         {File: "b.js", CSS: []string{"b.css"}, Imports: []string{"_c.js"}},
+		"_c.js":         {File: "c.js", Imports: []string{"_b.js"}},
+	}
+	js, css, err := m.EntryAssets("A")
+	if err != nil || js != "a.js" || len(css) != 2 {
+		t.Fatalf("js %q, css %v, err %v", js, css, err)
 	}
 }

@@ -6,9 +6,11 @@ package storage
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -48,94 +50,124 @@ func OpenLocal(root string) (*Local, error) {
 	return &Local{Root: root}, nil
 }
 
-func (l *Local) resolve(key string) (string, error) {
-	key = strings.TrimPrefix(filepath.ToSlash(key), "/")
-	if key == "" || strings.Contains(key, "..") {
-		return "", fmt.Errorf("storage: invalid key %q", key)
+// typeSuffix marks the sidecar file that holds an object's content type.
+const typeSuffix = ".ctype"
+
+const defaultType = "application/octet-stream"
+
+// open returns the store's root directory and key as a path inside it. os.Root
+// refuses to leave the directory, also through symbolic links.
+func (l *Local) open(ctx context.Context, key string) (*os.Root, string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, "", err
 	}
-	full := filepath.Join(l.Root, filepath.FromSlash(key))
-	rel, err := filepath.Rel(l.Root, full)
-	if err != nil || strings.HasPrefix(rel, "..") {
-		return "", fmt.Errorf("storage: invalid key %q", key)
+	name := filepath.FromSlash(strings.TrimPrefix(filepath.ToSlash(key), "/"))
+	if !filepath.IsLocal(name) || name == "." || strings.HasSuffix(name, typeSuffix) || strings.HasSuffix(key, "/") {
+		return nil, "", fmt.Errorf("storage: invalid key %q", key)
 	}
-	return full, nil
+	root, err := os.OpenRoot(l.Root)
+	return root, filepath.Clean(name), err
 }
 
+// Put stores r under key. The object appears only once it is complete, so a
+// reader never sees half of it and a failed Put keeps the old content.
 func (l *Local) Put(ctx context.Context, key string, r io.Reader, contentType string) (Object, error) {
-	_ = ctx
-	path, err := l.resolve(key)
+	root, name, err := l.open(ctx, key)
 	if err != nil {
 		return Object{}, err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	defer func() { _ = root.Close() }()
+	if err := root.MkdirAll(filepath.Dir(name), 0o755); err != nil {
 		return Object{}, err
-	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
-	if err != nil {
-		return Object{}, err
-	}
-	n, copyErr := io.Copy(f, r)
-	closeErr := f.Close()
-	if copyErr != nil {
-		return Object{}, copyErr
-	}
-	if closeErr != nil {
-		return Object{}, closeErr
 	}
 	if contentType == "" {
-		contentType = "application/octet-stream"
+		contentType = defaultType
 	}
-	// optional sidecar for content-type
-	_ = os.WriteFile(path+".ctype", []byte(contentType), 0o644)
+
+	tmp := filepath.Join(filepath.Dir(name), ".tmp-"+rand.Text())
+	n, err := writeFile(root, tmp, r)
+	if err == nil {
+		_, err = writeFile(root, name+typeSuffix, strings.NewReader(contentType))
+	}
+	if err == nil {
+		err = root.Rename(tmp, name)
+	}
+	if err != nil {
+		_ = root.Remove(tmp)
+		return Object{}, err
+	}
 	return Object{Key: key, Size: n, ContentType: contentType}, nil
 }
 
+func writeFile(root *os.Root, name string, r io.Reader) (int64, error) {
+	f, err := root.Create(name)
+	if err != nil {
+		return 0, err
+	}
+	n, err := io.Copy(f, r)
+	return n, errors.Join(err, f.Close())
+}
+
+// Get opens the object. The caller closes the reader.
 func (l *Local) Get(ctx context.Context, key string) (io.ReadCloser, Object, error) {
-	obj, err := l.Stat(ctx, key)
+	root, name, err := l.open(ctx, key)
 	if err != nil {
 		return nil, Object{}, err
 	}
-	path, err := l.resolve(key)
+	defer func() { _ = root.Close() }()
+	obj, err := stat(root, name, key)
 	if err != nil {
 		return nil, Object{}, err
 	}
-	f, err := os.Open(path)
+	f, err := root.Open(name)
 	if err != nil {
-		return nil, Object{}, err
+		return nil, Object{}, notFound(err)
 	}
 	return f, obj, nil
 }
 
+// Delete removes the object. It returns ErrNotFound when there is none.
 func (l *Local) Delete(ctx context.Context, key string) error {
-	_ = ctx
-	path, err := l.resolve(key)
+	root, name, err := l.open(ctx, key)
 	if err != nil {
 		return err
 	}
-	err = os.Remove(path)
-	if os.IsNotExist(err) {
-		return ErrNotFound
+	defer func() { _ = root.Close() }()
+	if err := root.Remove(name); err != nil {
+		return notFound(err)
 	}
-	_ = os.Remove(path + ".ctype")
-	return err
+	_ = root.Remove(name + typeSuffix)
+	return nil
 }
 
+// Stat returns the object's metadata, or ErrNotFound.
 func (l *Local) Stat(ctx context.Context, key string) (Object, error) {
-	_ = ctx
-	path, err := l.resolve(key)
+	root, name, err := l.open(ctx, key)
 	if err != nil {
 		return Object{}, err
 	}
-	info, err := os.Stat(path)
+	defer func() { _ = root.Close() }()
+	return stat(root, name, key)
+}
+
+func stat(root *os.Root, name, key string) (Object, error) {
+	info, err := root.Stat(name)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return Object{}, ErrNotFound
-		}
-		return Object{}, err
+		return Object{}, notFound(err)
 	}
-	ct := "application/octet-stream"
-	if b, err := os.ReadFile(path + ".ctype"); err == nil {
+	if info.IsDir() {
+		return Object{}, ErrNotFound
+	}
+	ct := defaultType
+	if b, err := root.ReadFile(name + typeSuffix); err == nil {
 		ct = string(b)
 	}
 	return Object{Key: key, Size: info.Size(), ContentType: ct}, nil
+}
+
+func notFound(err error) error {
+	if errors.Is(err, fs.ErrNotExist) {
+		return ErrNotFound
+	}
+	return err
 }

@@ -1,6 +1,7 @@
 package auth_test
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -55,7 +56,7 @@ func TestJWTIssueParse(t *testing.T) {
 	if claims.ID == "" {
 		t.Fatal("access token is missing jti")
 	}
-	if _, err := a.ParseAccessToken(tok + "x"); err != auth.ErrInvalidToken {
+	if _, err := a.ParseAccessToken(tok + "x"); !errors.Is(err, auth.ErrInvalidToken) {
 		t.Fatalf("want ErrInvalidToken, got %v", err)
 	}
 }

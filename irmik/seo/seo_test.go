@@ -133,10 +133,3 @@ func TestSitemapFromPathsAndRobots(t *testing.T) {
 }
 
 func xmlHeader() string { return `<?xml version="1.0" encoding="UTF-8"?>` }
-
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
-}

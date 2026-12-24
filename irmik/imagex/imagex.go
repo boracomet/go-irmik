@@ -14,6 +14,7 @@ package imagex
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"image"
 	_ "image/gif"
@@ -44,7 +45,17 @@ type Options struct {
 	Format    Format
 	// Quality for JPEG/WebP (1-100, default 85).
 	Quality int
+	// MaxPixels rejects larger sources before they are decoded (default
+	// DefaultMaxPixels, negative disables). A few kilobytes of PNG can claim
+	// billions of pixels and use up all memory.
+	MaxPixels int
 }
+
+// DefaultMaxPixels fits a 48-megapixel phone photo and needs about 200 MB to decode.
+const DefaultMaxPixels = 50_000_000
+
+// ErrTooManyPixels is returned for sources above Options.MaxPixels.
+var ErrTooManyPixels = errors.New("imagex: image has too many pixels")
 
 // Transform decodes src (JPEG/PNG/GIF/WebP), optionally resizes, and encodes.
 func Transform(src io.Reader, opts Options) ([]byte, string, error) {
@@ -57,6 +68,16 @@ func Transform(src io.Reader, opts Options) ([]byte, string, error) {
 	data, err := io.ReadAll(src)
 	if err != nil {
 		return nil, "", err
+	}
+	if opts.MaxPixels == 0 {
+		opts.MaxPixels = DefaultMaxPixels
+	}
+	hdr, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return nil, "", fmt.Errorf("imagex: decode: %w", err)
+	}
+	if opts.MaxPixels > 0 && int64(hdr.Width)*int64(hdr.Height) > int64(opts.MaxPixels) {
+		return nil, "", fmt.Errorf("%w: %dx%d", ErrTooManyPixels, hdr.Width, hdr.Height)
 	}
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
@@ -104,6 +125,7 @@ func resize(img image.Image, maxW, maxH int) image.Image {
 		nw = nw * maxH / nh
 		nh = maxH
 	}
+	nw, nh = max(nw, 1), max(nh, 1) // a very long, thin image
 	if nw == w && nh == h {
 		return img
 	}

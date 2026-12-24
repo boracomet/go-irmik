@@ -235,7 +235,7 @@ func TestConcurrentCachedRenders(t *testing.T) {
 	var wg sync.WaitGroup
 	wg.Add(n)
 	errCh := make(chan error, n)
-	for i := 0; i < n; i++ {
+	for range n {
 		go func() {
 			defer wg.Done()
 			out, err := eng.RenderToBytes(page, []string{layout}, render.Data{Path: "ok"})

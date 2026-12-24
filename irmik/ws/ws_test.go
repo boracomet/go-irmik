@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -215,21 +216,77 @@ func TestHubRegisterAfterCloseDoesNotDeadlock(t *testing.T) {
 	srv := httptest.NewServer(r)
 	defer srv.Close()
 
-	done := make(chan error, 1)
+	done := make(chan struct{})
 	go func() {
 		u := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws"
-		conn, _, err := websocket.DefaultDialer.Dial(u, nil)
+		// Dial may succeed then get closed, or fail; either is fine as long as we return.
+		conn, _, _ := websocket.DefaultDialer.Dial(u, nil) //nolint:errcheck // see above
 		if conn != nil {
 			_ = conn.Close()
 		}
-		// Dial may succeed then get closed, or fail; either is fine as long as we return.
-		_ = err
-		done <- nil
+		close(done)
 	}()
 
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("ServeHTTP after Close deadlocked")
+	}
+}
+
+func dial(t *testing.T, srv *httptest.Server, query string) *websocket.Conn {
+	t.Helper()
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http")+"/ws"+query, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	return conn
+}
+
+// http.Server.Shutdown does not know upgraded connections, so Close has to end
+// them. It used to leave every client open.
+func TestHubCloseDisconnectsClients(t *testing.T) {
+	hub := ws.NewHub(ws.Options{Development: true})
+	r := gin.New()
+	r.GET("/ws", hub.ServeHTTP)
+	srv := httptest.NewServer(r)
+	defer srv.Close()
+
+	conns := []*websocket.Conn{dial(t, srv, "?room=a"), dial(t, srv, "?room=a"), dial(t, srv, "")}
+	for deadline := time.Now().Add(2 * time.Second); hub.Len() < len(conns); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d clients registered", hub.Len())
+		}
+	}
+
+	// Broadcasts and Close race here on purpose. Run with -race.
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			for range 100 {
+				hub.Broadcast([]byte("x"))
+				hub.BroadcastRoom("a", []byte("y"))
+			}
+		})
+	}
+	hub.Close()
+	hub.Close()
+	wg.Wait()
+
+	for i, conn := range conns {
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		var err error
+		for err == nil {
+			_, _, err = conn.ReadMessage()
+		}
+		if !websocket.IsCloseError(err, websocket.CloseGoingAway) {
+			t.Errorf("client %d ended with %v, want a going-away close", i, err)
+		}
+	}
+	for deadline := time.Now().Add(2 * time.Second); hub.Len() > 0; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d clients left after Close", hub.Len())
+		}
 	}
 }

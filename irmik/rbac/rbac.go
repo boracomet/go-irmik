@@ -3,6 +3,7 @@ package rbac
 
 import (
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -158,12 +159,7 @@ func (r *Registry) RolesFor(user auth.User) []string {
 
 // HasRole implements Checker.
 func (r *Registry) HasRole(user auth.User, role string) bool {
-	for _, got := range r.RolesFor(user) {
-		if got == role {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(r.RolesFor(user), role)
 }
 
 // HasPermission implements Checker.

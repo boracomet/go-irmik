@@ -132,12 +132,19 @@ func (p *Pipeline) serve(c *gin.Context) {
 		c.String(http.StatusInternalServerError, "imagex: stat")
 		return
 	}
+	if !st.Mode().IsRegular() {
+		c.Status(http.StatusNotFound)
+		return
+	}
 	if st.Size() > p.MaxSourceBytes {
 		c.Status(http.StatusRequestEntityTooLarge)
 		return
 	}
 
-	key := cacheKey(src, w, p.Format, p.Quality)
+	// The file's size and time are part of the key, so a replaced image is
+	// encoded again.
+	version := strconv.FormatInt(st.ModTime().UnixNano(), 36) + "-" + strconv.FormatInt(st.Size(), 36)
+	key := cacheKey(src+"@"+version, w, p.Format, p.Quality)
 	if body, ok := p.cache.get(key); ok {
 		p.write(c, body)
 		return

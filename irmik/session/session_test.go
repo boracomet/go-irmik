@@ -1,6 +1,7 @@
 package session_test
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -31,7 +32,7 @@ func TestMemoryStoreRoundTrip(t *testing.T) {
 	if err := store.Delete(ctx, "abc"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.Get(ctx, "abc"); err != session.ErrNotFound {
+	if _, err := store.Get(ctx, "abc"); !errors.Is(err, session.ErrNotFound) {
 		t.Fatalf("want ErrNotFound, got %v", err)
 	}
 }

@@ -10,12 +10,22 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Each module is tested as its users get it, without go.work.
+  GOWORK: "off"
+
 jobs:
   test:
+    name: test (${{ matrix.module }}, go ${{ matrix.go }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
+        go: ["1.26.x", "1.27.x"]
         module:
           - .
           - irmik/db/gormx
@@ -30,20 +40,62 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
-          go-version: "1.26.x"
+          go-version: ${{ matrix.go }}
+          # Without this the runner's cached patch release is used, and the
+          # vulnerability scan fails for a standard library that is fixed upstream.
+          check-latest: true
+          cache-dependency-path: ${{ matrix.module }}/go.sum
+      - name: go.mod is tidy
+        run: go mod tidy -diff
+      - name: Vet
+        run: go vet ./...
       - name: Test
         run: go test ./... -race
-        env:
-          GOWORK: "off"
-      - uses: golangci/golangci-lint-action@v9
-        with:
-          version: v2.11.3
-          working-directory: ${{ matrix.module }}
-          verify: false
       - name: Vulncheck
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
-        env:
-          GOWORK: "off"
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
+  lint:
+    name: lint (${{ matrix.module }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        module:
+          - .
+          - irmik/db/gormx
+          - irmik/grpcx
+          - irmik/observe/otelx
+          - irmik/queue/asynqx
+          - irmik/storage/s3x
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.27.x"
+          check-latest: true
+          cache-dependency-path: ${{ matrix.module }}/go.sum
+      - uses: golangci/golangci-lint-action@v10
+        with:
+          version: v2.16.0
+          working-directory: ${{ matrix.module }}
+
+  islands:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        dir: [examples/blog, templates/scaffold]
+    defaults:
+      run:
+        working-directory: ${{ matrix.dir }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: npm install --no-fund --no-audit
+      - run: npx tsc --noEmit -p .
+      - run: npm run build
 
   root-graph:
     runs-on: ubuntu-latest
@@ -51,10 +103,9 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
-          go-version: "1.26.x"
+          go-version: "1.27.x"
+          check-latest: true
       - name: Root module must not require nested-catalog heavies
-        env:
-          GOWORK: "off"
         run: |
           set -euo pipefail
           echo "=== go.mod ==="

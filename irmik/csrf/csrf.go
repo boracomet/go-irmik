@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
+	"fmt"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -88,6 +89,29 @@ func Ensure(c *gin.Context) string {
 	}
 	c.Set(contextToken, token)
 	return token
+}
+
+// CrossOrigin returns middleware that rejects unsafe cross-origin browser
+// requests by their Sec-Fetch-Site and Origin headers. It wraps the standard
+// library's http.CrossOriginProtection and needs neither a token in the form
+// nor a session. Requests from non-browser clients, which send neither header,
+// pass.
+//
+// Origins in trusted ("https://app.example.com") may post cross-origin.
+func CrossOrigin(trusted ...string) (gin.HandlerFunc, error) {
+	p := http.NewCrossOriginProtection()
+	for _, origin := range trusted {
+		if err := p.AddTrustedOrigin(origin); err != nil {
+			return nil, fmt.Errorf("csrf: %w", err)
+		}
+	}
+	return func(c *gin.Context) {
+		if err := p.Check(c.Request); err != nil {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "cross_origin"})
+			return
+		}
+		c.Next()
+	}, nil
 }
 
 func ensureToken(c *gin.Context) (string, bool) {

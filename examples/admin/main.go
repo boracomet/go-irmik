@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"embed"
+	"errors"
 	"fmt"
 	"html/template"
 	"net/http"
@@ -383,7 +384,7 @@ func (s *server) handleItemUpdate(c *gin.Context) {
 		return
 	}
 	if _, err := s.store.update(c.Request.Context(), id, form.Title, form.Body); err != nil {
-		if err == sql.ErrNoRows {
+		if errors.Is(err, sql.ErrNoRows) {
 			c.Status(http.StatusNotFound)
 			return
 		}
@@ -418,7 +419,7 @@ func (s *server) handleItemDelete(c *gin.Context) {
 		return
 	}
 	if err := s.store.delete(c.Request.Context(), id); err != nil {
-		if err == sql.ErrNoRows {
+		if errors.Is(err, sql.ErrNoRows) {
 			c.Status(http.StatusNotFound)
 			return
 		}
@@ -547,7 +548,7 @@ func (s *server) apiUpdateItem(c *gin.Context) {
 	}
 	it, err := s.store.update(c.Request.Context(), id, form.Title, form.Body)
 	if err != nil {
-		if err == sql.ErrNoRows {
+		if errors.Is(err, sql.ErrNoRows) {
 			api.NotFound(c, "item not found")
 			return
 		}
@@ -564,7 +565,7 @@ func (s *server) apiDeleteItem(c *gin.Context) {
 		return
 	}
 	if err := s.store.delete(c.Request.Context(), id); err != nil {
-		if err == sql.ErrNoRows {
+		if errors.Is(err, sql.ErrNoRows) {
 			api.NotFound(c, "item not found")
 			return
 		}

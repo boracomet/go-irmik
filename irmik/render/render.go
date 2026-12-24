@@ -10,8 +10,10 @@ import (
 	"html/template"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -59,13 +61,9 @@ func New(opts Options) (*Engine, error) {
 		compiled: make(map[string]*template.Template),
 	}
 	// Merge shared template helpers (dict, slugify, formatDate, …).
-	for k, v := range tmplfunc.Map() {
-		e.funcs[k] = v
-	}
+	maps.Copy(e.funcs, tmplfunc.Map())
 	if opts.Funcs != nil {
-		for k, v := range opts.Funcs {
-			e.funcs[k] = v
-		}
+		maps.Copy(e.funcs, opts.Funcs)
 	}
 	e.rebuildFuncs()
 	if err := e.Reload(); err != nil {
@@ -92,9 +90,7 @@ func (e *Engine) SetIslandFunc(f IslandFunc) {
 func (e *Engine) SetFuncs(fm template.FuncMap) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	for k, v := range fm {
-		e.funcs[k] = v
-	}
+	maps.Copy(e.funcs, fm)
 	e.rebuildFuncs()
 	e.dropCompiledLocked()
 }
@@ -198,8 +194,8 @@ func (e *Engine) Render(w io.Writer, pageFile string, layoutFiles []string, data
 	inner := buf.Bytes()
 
 	// Wrap with layouts from leaf → root (closest layout first).
-	for i := len(layoutFiles) - 1; i >= 0; i-- {
-		lf := layoutFiles[i]
+	for _, lf := range slices.Backward(layoutFiles) {
+
 		lt, err := e.getCompiled(lf, "layout")
 		if err != nil {
 			return err
@@ -317,8 +313,6 @@ const CSRShell = `<!DOCTYPE html>
 
 func cloneFuncs(in template.FuncMap) template.FuncMap {
 	out := make(template.FuncMap, len(in))
-	for k, v := range in {
-		out[k] = v
-	}
+	maps.Copy(out, in)
 	return out
 }

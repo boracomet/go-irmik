@@ -156,14 +156,14 @@ func (p *GoogleStub) Exchange(_ context.Context, _ string) (*OAuthUser, error) {
 }
 
 func joinScopes(scopes []string) string {
-	out := ""
+	var out strings.Builder
 	for i, s := range scopes {
 		if i > 0 {
-			out += " "
+			out.WriteString(" ")
 		}
-		out += s
+		out.WriteString(s)
 	}
-	return out
+	return out.String()
 }
 
 // Registry maps provider name → Provider.

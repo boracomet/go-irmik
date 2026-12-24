@@ -5,13 +5,16 @@ package scheduler
 import (
 	"context"
 	"fmt"
+	"log/slog"
+	"runtime/debug"
 	"sync"
 	"time"
 
 	"github.com/robfig/cron/v3"
 )
 
-// Func is invoked when a job fires.
+// Func is invoked when a job fires. Errors and panics are logged; the job runs
+// again at its next time.
 type Func func(ctx context.Context) error
 
 // Job is a named scheduled function.
@@ -136,13 +139,10 @@ func (s *Scheduler) Run(ctx context.Context) error {
 	groups := map[string]*cronGroup{}
 
 	for _, job := range jobs {
-		job := job
 		if job.Cron == "" {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
+			wg.Go(func() {
 				runEvery(ctx, job)
-			}()
+			})
 			continue
 		}
 		loc := job.Location
@@ -159,17 +159,25 @@ func (s *Scheduler) Run(ctx context.Context) error {
 	}
 
 	for _, g := range groups {
-		g := g
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			runCronGroup(ctx, g.loc, g.jobs)
-		}()
+		})
 	}
 
 	<-ctx.Done()
 	wg.Wait()
 	return ctx.Err()
+}
+
+func runJob(ctx context.Context, job Job) {
+	defer func() {
+		if p := recover(); p != nil {
+			slog.Error("scheduler: job panicked", "job", job.Name, "panic", p, "stack", string(debug.Stack()))
+		}
+	}()
+	if err := job.Fn(ctx); err != nil {
+		slog.Error("scheduler: job failed", "job", job.Name, "err", err)
+	}
 }
 
 func runEvery(ctx context.Context, job Job) {
@@ -180,17 +188,16 @@ func runEvery(ctx context.Context, job Job) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			_ = job.Fn(ctx)
+			runJob(ctx, job)
 		}
 	}
 }
 
 func runCronGroup(ctx context.Context, loc *time.Location, jobs []Job) {
-	c := cron.New(cron.WithLocation(loc), cron.WithChain(cron.Recover(cron.DefaultLogger)))
+	c := cron.New(cron.WithLocation(loc))
 	for _, job := range jobs {
-		job := job
 		_, err := c.AddFunc(job.Cron, func() {
-			_ = job.Fn(ctx)
+			runJob(ctx, job)
 		})
 		if err != nil {
 			// Validated at Add; ignore unexpected parse errors at runtime.

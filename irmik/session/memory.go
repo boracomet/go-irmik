@@ -2,13 +2,18 @@ package session
 
 import (
 	"context"
+	"maps"
 	"sync"
 	"time"
 )
 
+// sweepEvery is how often Save drops expired sessions.
+const sweepEvery = time.Minute
+
 type memoryStore struct {
-	mu   sync.RWMutex
-	data map[string]Data
+	mu        sync.RWMutex
+	data      map[string]Data
+	nextSweep time.Time
 }
 
 // NewMemory returns an in-process session Store.
@@ -33,8 +38,22 @@ func (s *memoryStore) Get(_ context.Context, id string) (Data, error) {
 func (s *memoryStore) Save(_ context.Context, id string, data Data) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.sweepLocked(time.Now())
 	s.data[id] = cloneData(data)
 	return nil
+}
+
+// sweepLocked removes expired sessions, at most once per sweepEvery. Get only
+// removes the session it was asked for, so visitors who never come back would
+// otherwise stay in memory for the life of the process.
+func (s *memoryStore) sweepLocked(now time.Time) {
+	if now.Before(s.nextSweep) {
+		return
+	}
+	s.nextSweep = now.Add(sweepEvery)
+	maps.DeleteFunc(s.data, func(_ string, d Data) bool {
+		return !d.ExpiresAt.IsZero() && now.After(d.ExpiresAt)
+	})
 }
 
 func (s *memoryStore) Delete(_ context.Context, id string) error {
@@ -50,15 +69,11 @@ func cloneData(d Data) Data {
 	out := Data{ExpiresAt: d.ExpiresAt}
 	if d.Values != nil {
 		out.Values = make(map[string]any, len(d.Values))
-		for k, v := range d.Values {
-			out.Values[k] = v
-		}
+		maps.Copy(out.Values, d.Values)
 	}
 	if d.Flash != nil {
 		out.Flash = make(map[string]any, len(d.Flash))
-		for k, v := range d.Flash {
-			out.Flash[k] = v
-		}
+		maps.Copy(out.Flash, d.Flash)
 	}
 	return out
 }

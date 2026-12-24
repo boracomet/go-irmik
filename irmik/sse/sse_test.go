@@ -213,3 +213,12 @@ func TestStreamOverHTTP(t *testing.T) {
 		}
 	}
 }
+
+// Browsers treat a lone \r as a line end, so it must not start a new field.
+func TestFormatCarriageReturn(t *testing.T) {
+	got := sse.Format(sse.Event{Event: "a\revent: b", Data: "one\rid: 7\r\ntwo\nthree"})
+	want := "event: aevent: b\ndata: one\ndata: id: 7\ndata: two\ndata: three\n\n"
+	if got != want {
+		t.Fatalf("got  %q\nwant %q", got, want)
+	}
+}

@@ -107,6 +107,9 @@ func TestRenderOrRedirect(t *testing.T) {
 	if w.Body.String() != "partial" {
 		t.Fatalf("hx body=%q", w.Body.String())
 	}
+	if got := w.Header().Get(htmx.HeaderPushURL); got != "/list" {
+		t.Fatalf("%s=%q, want /list", htmx.HeaderPushURL, got)
+	}
 
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/done", nil))

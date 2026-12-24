@@ -11,6 +11,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -132,12 +133,7 @@ func resolveDriver(name string) (normalized, sqlName string, err error) {
 }
 
 func driverRegistered(sqlName string) bool {
-	for _, d := range sql.Drivers() {
-		if d == sqlName {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(sql.Drivers(), sqlName)
 }
 
 func importHint(normalized string) string {

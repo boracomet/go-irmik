@@ -6,6 +6,7 @@
 package devtools
 
 import (
+	"crypto/rand"
 	"embed"
 	"encoding/json"
 	"html"
@@ -16,6 +17,8 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+
+	"github.com/boracomet/go-irmik/irmik/lifecycle"
 )
 
 //go:embed logo.png overlay.js
@@ -111,6 +114,10 @@ func (d *Dev) snapshot() Snapshot {
 	return s
 }
 
+// bootID tells an open tab that reconnects whether the app was restarted. The
+// tab then reloads itself.
+var bootID = rand.Text()
+
 func (d *Dev) events(c *gin.Context) {
 	if rc := http.NewResponseController(c.Writer); rc != nil {
 		_ = rc.SetWriteDeadline(time.Time{})
@@ -135,11 +142,14 @@ func (d *Dev) events(c *gin.Context) {
 	tick := time.NewTicker(15 * time.Second)
 	defer tick.Stop()
 
+	writeEvent(c.Writer, flusher, "boot", bootID)
 	writeEvent(c.Writer, flusher, "info", mustJSON(d.snapshot()))
 
 	for {
 		select {
 		case <-ctx.Done():
+			return
+		case <-lifecycle.ShuttingDown(ctx): // or every restart waits for open tabs
 			return
 		case <-tick.C:
 			_, _ = io.WriteString(c.Writer, ": ping\n\n")
@@ -155,7 +165,7 @@ func (d *Dev) events(c *gin.Context) {
 
 func writeEvent(w io.Writer, flusher http.Flusher, name, data string) {
 	_, _ = io.WriteString(w, "event: "+name+"\n")
-	for _, line := range strings.Split(data, "\n") {
+	for line := range strings.SplitSeq(data, "\n") {
 		_, _ = io.WriteString(w, "data: "+line+"\n")
 	}
 	_, _ = io.WriteString(w, "\n")

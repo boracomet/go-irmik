@@ -5,9 +5,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -66,7 +68,7 @@ func (s *diskStore) entryFiles() ([]os.DirEntry, error) {
 	}
 	out := all[:0]
 	for _, e := range all {
-		if !e.IsDir() && strings.HasSuffix(e.Name(), ".json") {
+		if !e.IsDir() && entryName.MatchString(e.Name()) && !strings.HasSuffix(e.Name(), ".tmp") {
 			out = append(out, e)
 		}
 	}
@@ -195,15 +197,23 @@ func (s *diskStore) Clear(_ context.Context) error {
 	if err != nil {
 		return err
 	}
+	var errs []error
 	for _, e := range entries {
-		if e.IsDir() {
+		if e.IsDir() || !entryName.MatchString(e.Name()) {
 			continue
 		}
-		_ = os.Remove(filepath.Join(s.dir, e.Name()))
+		if err := os.Remove(filepath.Join(s.dir, e.Name())); err != nil && !os.IsNotExist(err) {
+			errs = append(errs, err)
+		}
 	}
-	s.count = 0
-	return nil
+	files, err := s.entryFiles()
+	s.count = len(files)
+	return errors.Join(append(errs, err)...)
 }
+
+// entryName matches the files path creates. Nothing else in the directory is
+// touched, so a wrong cache.diskDir does not cost the user their files.
+var entryName = regexp.MustCompile(`_[0-9a-f]{16}\.json(\.tmp)?$`)
 
 func (s *diskStore) Close() error { return nil }
 
