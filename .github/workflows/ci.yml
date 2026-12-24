@@ -74,7 +74,7 @@ jobs:
           go-version: "1.27.x"
           check-latest: true
           cache-dependency-path: ${{ matrix.module }}/go.sum
-      - uses: golangci/golangci-lint-action@v10
+      - uses: golangci/golangci-lint-action@v10.0.0
         with:
           version: v2.16.0
           working-directory: ${{ matrix.module }}
